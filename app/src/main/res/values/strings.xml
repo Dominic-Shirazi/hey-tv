@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Hey TV</string>
+    <string name="a11y_label">Hey TV – CinemaHQ driver</string>
+    <string name="a11y_desc">Lets Hey TV search, pick and play titles in CinemaHQ for you by reading and tapping its screen.</string>
+</resources>

@@ -1,0 +1,747 @@
+// CinemaHQ driver. Reads CinemaHQ's Jetpack Compose UI through accessibility (text, content-desc,
+// bounds; the app has no resource-ids) and performs the Home -> Search -> Result -> Watch ->
+// Sources -> Play flow. Everything is selector-by-label, mapped on CinemaHQ 9.1 in its TV layout
+// (Shield and phone-in-TV-mode share it). All public operations are suspend functions and must be
+// called one at a time (CommandRouter serialises them with a Mutex).
+
+package dev.shirazi.heytv.driver
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.graphics.Path
+import android.graphics.Rect
+import android.media.AudioManager
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import dev.shirazi.heytv.util.HeyLog
+import dev.shirazi.heytv.util.Prefs
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+
+const val CINEMA_PKG = "com.app.mlounge"
+private const val CINEMA_ACTIVITY = "com.app.mlounge.MainActivity"
+
+enum class Kind { MOVIE, TV }
+
+enum class Screen { NOT_RUNNING, PERMISSION, PROFILE, UPDATE, EARN, CLOUD, INTERFACE, SEARCH, DETAIL, SOURCES, BROWSE, PLAYER_OR_OTHER }
+
+data class ResultCard(val title: String, val type: String, val rating: Float?, val index: Int)
+
+data class DetailInfo(val title: String, val year: Int?, val meta: String)
+
+data class SourceRow(
+    val key: String,       // "page:index" position key in the sources list
+    val label: String,     // e.g. "HdHub - 4K"
+    val provider: String,  // e.g. "HdHub"
+    val quality: String,   // e.g. "4K", "1080p", "?"
+    val format: String,    // e.g. "HLS", "MKV", "?"
+    val tags: List<String>,
+)
+
+class DriverException(msg: String) : Exception(msg)
+
+class CinemaDriver(private val svc: AccessibilityService, private val prefs: Prefs) {
+
+    // ---------- session state used by next_source ----------
+    var currentTitle: String? = null
+        private set
+    var currentSource: SourceRow? = null
+        private set
+    private val triedKeys = linkedSetOf<String>()
+
+    // ======================================================================
+    // Low-level access
+    // ======================================================================
+
+    /** Width of CinemaHQ's window (the service's displayMetrics can be stale after rotation). */
+    private fun screenWidth(): Int =
+        appRoot()?.rect?.width()?.takeIf { it > 0 } ?: svc.resources.displayMetrics.widthPixels
+
+    /** Root of CinemaHQ's window if it has one, else the active window. */
+    private fun appRoot(): AccessibilityNodeInfo? {
+        // CinemaHQ can own several windows at once (e.g. the text-cursor handle popup while
+        // typing), so take its largest application window, not the first one listed.
+        val best = runCatching { svc.windows }.getOrNull()
+            ?.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+            ?.mapNotNull { w -> runCatching { w.root }.getOrNull()?.takeIf { it.packageName?.toString() == CINEMA_PKG } }
+            ?.maxByOrNull { it.rect.width().toLong() * it.rect.height() }
+        return best ?: svc.rootInActiveWindow
+    }
+
+    private fun activeRoot(): AccessibilityNodeInfo? = svc.rootInActiveWindow
+
+    private fun nodes(): List<AccessibilityNodeInfo> = appRoot()?.flatten().orEmpty()
+
+    private fun findText(text: String, exact: Boolean = true, nodes: List<AccessibilityNodeInfo> = nodes()) =
+        nodes.firstOrNull { if (exact) it.txt.trim().equals(text, true) else it.txt.contains(text, true) }
+
+    private fun findDesc(desc: String, nodes: List<AccessibilityNodeInfo> = nodes()) =
+        nodes.firstOrNull { it.desc.trim().equals(desc, true) }
+
+    private fun sidebarRight(): Int = (screenWidth() * 0.13f).toInt()
+
+    fun screenSummary(): String {
+        val root = activeRoot() ?: return "(no active window)"
+        return "package=${root.packageName} screen=${detectScreen()}\n" + root.summary()
+    }
+
+    private suspend fun click(n: AccessibilityNodeInfo, why: String): Boolean {
+        val target = n.clickableAncestor() ?: n
+        val ok = target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        if (ok) {
+            HeyLog.i("click '$why'")
+            return true
+        }
+        val r = target.rect
+        HeyLog.i("click '$why' via tap at ${r.centerX()},${r.centerY()}")
+        return tap(r.centerX().toFloat(), r.centerY().toFloat())
+    }
+
+    suspend fun tap(x: Float, y: Float): Boolean = suspendCancellableCoroutine { cont ->
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+            .build()
+        val accepted = svc.dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
+            override fun onCompleted(g: GestureDescription?) { if (cont.isActive) cont.resume(true) }
+            override fun onCancelled(g: GestureDescription?) { if (cont.isActive) cont.resume(false) }
+        }, null)
+        if (!accepted && cont.isActive) cont.resume(false)
+    }
+
+    fun back() = svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+
+    private suspend fun <T> waitFor(timeoutMs: Long, pollMs: Long = 250, block: () -> T?): T? {
+        val end = SystemClock.elapsedRealtime() + timeoutMs
+        var logged = false
+        while (true) {
+            runCatching { block() }
+                .onFailure { if (!logged) { HeyLog.w("waitFor block threw", it); logged = true } }
+                .getOrNull()?.let { return it }
+            if (SystemClock.elapsedRealtime() >= end) return null
+            delay(pollMs)
+        }
+    }
+
+    // ======================================================================
+    // Screen detection + interstitials
+    // ======================================================================
+
+    fun detectScreen(): Screen {
+        val active = activeRoot()
+        val pkg = active?.packageName?.toString()
+        if (pkg != null && pkg.contains("permissioncontroller")) return Screen.PERMISSION
+        val root = appRoot() ?: return Screen.NOT_RUNNING
+        if (root.packageName?.toString() != CINEMA_PKG) return Screen.NOT_RUNNING
+        val all = root.flatten()
+        val texts = all.map { it.txt.trim() }.toSet()
+        return when {
+            "Who is watching?" in texts -> Screen.PROFILE
+            "Update Available" in texts -> Screen.UPDATE
+            "Help Keep CinemaHQ Free" in texts -> Screen.EARN
+            "Cloud Backup Available" in texts -> Screen.CLOUD
+            "Choose Your Interface" in texts -> Screen.INTERFACE
+            "Sources" in texts && all.any { it.txt.endsWith(" found") || it.txt.startsWith("Searching providers") || it.desc == "Play" } -> Screen.SOURCES
+            "Watch" in texts && "Synopsis" in texts -> Screen.DETAIL
+            all.any { it.cls == "EditText" } -> Screen.SEARCH
+            hasSidebar(all) -> Screen.BROWSE
+            else -> Screen.PLAYER_OR_OTHER
+        }
+    }
+
+    private fun hasSidebar(all: List<AccessibilityNodeInfo>): Boolean {
+        val right = sidebarRight()
+        return all.any { it.desc in SIDEBAR_LABELS && it.rect.centerX() < right }
+    }
+
+    private fun launchApp() {
+        val i = Intent(Intent.ACTION_MAIN)
+            .setComponent(ComponentName(CINEMA_PKG, CINEMA_ACTIVITY))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        svc.startActivity(i)
+        HeyLog.i("launched CinemaHQ")
+    }
+
+    /**
+     * Clears launch interstitials (permission prompt, cloud-backup, profile picker, update nag,
+     * EarnFM notice, interface chooser) until CinemaHQ shows a normal screen. Never accepts the
+     * update. Returns the resulting screen.
+     */
+    suspend fun ensureReady(timeoutMs: Long = 25_000): Screen {
+        val end = SystemClock.elapsedRealtime() + timeoutMs
+        var launched = false
+        while (SystemClock.elapsedRealtime() < end) {
+            val s = detectScreen()
+            when (s) {
+                Screen.NOT_RUNNING -> {
+                    if (!launched) { launchApp(); launched = true }
+                    delay(1200)
+                }
+                Screen.PERMISSION -> {
+                    val deny = activeRoot()?.flatten()?.firstOrNull {
+                        it.viewIdResourceName?.endsWith("permission_deny_button") == true ||
+                            it.txt.contains("allow", true) && it.txt.contains("don", true)
+                    }
+                    if (deny != null) click(deny, "deny notification permission") else back()
+                    delay(800)
+                }
+                Screen.PROFILE -> {
+                    val p = findText(prefs.profileName) ?: findText("Main Profile")
+                    if (p != null) click(p, "profile ${p.txt}") else throw DriverException("profile '${prefs.profileName}' not found")
+                    delay(1500)
+                }
+                Screen.UPDATE -> { findText("Later")?.let { click(it, "update: Later") } ?: back(); delay(900) }
+                Screen.EARN -> { findText("Okay")?.let { click(it, "EarnFM notice: Okay") }; delay(900) }
+                Screen.CLOUD -> { findText("Keep Local Only")?.let { click(it, "cloud backup: Keep Local Only") }; delay(900) }
+                Screen.INTERFACE -> { findDesc("TV")?.let { click(it, "interface: TV") }; delay(1500) }
+                else -> return s
+            }
+        }
+        return detectScreen()
+    }
+
+    /** Back out of detail/sources/player screens until the sidebar is visible. */
+    suspend fun toBrowse(): Screen {
+        var s = ensureReady()
+        var presses = 0
+        while (s !in setOf(Screen.BROWSE, Screen.SEARCH) && presses < 5) {
+            back(); presses++
+            delay(900)
+            s = ensureReady()
+        }
+        return s
+    }
+
+    private suspend fun clickSidebar(label: String): Boolean {
+        val right = sidebarRight()
+        repeat(6) { attempt ->
+            val all = nodes()
+            all.firstOrNull { it.desc == label && it.rect.centerX() < right && it.rect.height() > 0 }?.let {
+                return click(it, "sidebar $label")
+            }
+            // The TV-layout sidebar is focus-driven: it pins the focused/selected item and ignores
+            // touch scrolling and accessibility scroll actions (verified on the emulator). A D-pad
+            // press moves focus and reveals the hidden items. Android 13+ lets an accessibility
+            // service send D-pad presses; older phones fall back to relaunching CinemaHQ, whose
+            // start screen has the sidebar at the top.
+            val up = SIDEBAR_ORDER.indexOf(label) <= SIDEBAR_ORDER.size / 2
+            if (attempt < 4 && android.os.Build.VERSION.SDK_INT >= 33) {
+                val a = if (up) AccessibilityService.GLOBAL_ACTION_DPAD_UP else AccessibilityService.GLOBAL_ACTION_DPAD_DOWN
+                HeyLog.i("sidebar '$label' hidden -> D-pad ${if (up) "up" else "down"}")
+                svc.performGlobalAction(a)
+                delay(500)
+            } else if (attempt == 4) {
+                HeyLog.i("sidebar '$label' hidden -> relaunching CinemaHQ")
+                relaunchApp()
+                ensureReady()
+            }
+        }
+        return false
+    }
+
+    private suspend fun relaunchApp() {
+        val i = Intent(Intent.ACTION_MAIN)
+            .setComponent(ComponentName(CINEMA_PKG, CINEMA_ACTIVITY))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        svc.startActivity(i)
+        delay(2500)
+    }
+
+    suspend fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long = 250): Boolean =
+        suspendCancellableCoroutine { cont ->
+            val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0, ms))
+                .build()
+            val accepted = svc.dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(g: GestureDescription?) { if (cont.isActive) cont.resume(true) }
+                override fun onCancelled(g: GestureDescription?) { if (cont.isActive) cont.resume(false) }
+            }, null)
+            if (!accepted && cont.isActive) cont.resume(false)
+        }
+
+    // ======================================================================
+    // Search
+    // ======================================================================
+
+    suspend fun openSearch() {
+        val s = toBrowse()
+        if (s == Screen.SEARCH) return
+        if (!clickSidebar("Search")) throw DriverException("couldn't find the Search item in the sidebar")
+        waitFor(5000) { if (detectScreen() == Screen.SEARCH) true else null }
+            ?: throw DriverException("search screen didn't open")
+    }
+
+    suspend fun search(query: String, kind: Kind?): List<ResultCard> {
+        openSearch()
+        typeIntoSearch(query)
+        dismissIme()
+        kind?.let { selectChip(if (it == Kind.TV) "TV Shows" else "Movies") }
+        delay(900)
+        // Results load async; wait until the card list is non-empty and stable.
+        var last = ""
+        var stable = 0
+        val cards = waitFor(10_000, 300) {
+            val c = resultCards()
+            val sig = c.joinToString("|") { it.title }
+            if (c.isNotEmpty() && sig == last) stable++ else stable = 0
+            last = sig
+            if (stable >= 2) c else null
+        } ?: resultCards()
+        HeyLog.i("results: " + cards.take(8).joinToString { "${it.title}(${it.type}${it.rating?.let { r -> " $r" } ?: ""})" })
+        return cards
+    }
+
+    private fun searchField() = nodes().firstOrNull { it.cls == "EditText" }
+
+    /** The tree is briefly unavailable while the keyboard animates, so poll instead of checking once. */
+    private suspend fun fieldHas(query: String): Boolean = waitFor(1500, 150) {
+        if (searchField()?.txt?.trim().equals(query.trim(), ignoreCase = true)) true else null
+    } ?: false
+
+    private fun imeVisible(): Boolean = runCatching {
+        svc.windows.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+    }.getOrDefault(false)
+
+    /** With the keyboard up the first click on a result card is swallowed; Back only closes the IME. */
+    private suspend fun dismissIme() {
+        if (imeVisible()) {
+            back()
+            HeyLog.i("closed keyboard")
+            waitFor(1500, 150) { if (!imeVisible()) true else null }
+            delay(200)
+        }
+    }
+
+    /**
+     * CinemaHQ's Compose search field reports success for ACTION_SET_TEXT but ignores it, so:
+     * 1) ACTION_SET_TEXT (works on many fields), 2) Android 13+ accessibility input method
+     * (commitText through the service's own InputConnection), 3) clipboard + ACTION_PASTE.
+     */
+    private suspend fun typeIntoSearch(query: String) {
+        val edit = searchField() ?: throw DriverException("no search field")
+        // ACTION_CLICK doesn't give the Compose field input focus (no IME, no connection): use a
+        // real tap gesture so the keyboard and the accessibility InputConnection come up.
+        val r = edit.rect
+        tap(r.centerX().toFloat(), r.centerY().toFloat())
+        HeyLog.i("tapped search field")
+        waitFor(2000, 150) { if (android.os.Build.VERSION.SDK_INT >= 33 && svc.inputMethod?.currentInputConnection != null) true else null }
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query)
+        }
+        searchField()?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        delay(300)
+        if (fieldHas(query)) { HeyLog.i("typed '$query' (set_text)"); return }
+
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            val ic = svc.inputMethod?.currentInputConnection
+            if (ic != null) {
+                ic.performContextMenuAction(android.R.id.selectAll)
+                ic.commitText(query, 1, null)
+                delay(300)
+                if (fieldHas(query)) { HeyLog.i("typed '$query' (a11y input method)"); return }
+            } else HeyLog.i("a11y input method has no connection")
+        }
+
+        val cm = svc.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("heytv", query))
+        searchField()?.let { f ->
+            f.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, f.txt.length)
+            })
+            f.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        }
+        delay(300)
+        if (fieldHas(query)) { HeyLog.i("typed '$query' (paste)"); return }
+        throw DriverException("couldn't type into the search field (field shows '${searchField()?.txt}')")
+    }
+
+    private fun hideKeyboard() {
+        runCatching {
+            svc.softKeyboardController.showMode = AccessibilityService.SHOW_MODE_HIDDEN
+            svc.softKeyboardController.showMode = AccessibilityService.SHOW_MODE_AUTO
+        }
+    }
+
+    private suspend fun selectChip(label: String) {
+        val all = nodes()
+        val edit = all.firstOrNull { it.cls == "EditText" } ?: return
+        val chip = all.firstOrNull {
+            it.txt == label && it.rect.top > edit.rect.bottom && it.rect.centerX() > sidebarRight()
+        } ?: return
+        click(chip, "chip $label")
+    }
+
+    /** Clickable cards below the search field that carry a type label (MOVIE / TV ...). */
+    fun resultCards(): List<ResultCard> {
+        val all = nodes()
+        val edit = all.firstOrNull { it.cls == "EditText" }
+        val minTop = (edit?.rect?.bottom ?: 0) + 60
+        val out = ArrayList<ResultCard>()
+        all.filter { it.isClickable && it.rect.top > minTop && it.rect.centerX() > sidebarRight() }
+            .forEach { card ->
+                val texts = card.descendants().map { it.txt.trim() }.filter { it.isNotEmpty() }
+                val type = texts.firstOrNull { TYPE_RE.matches(it) } ?: return@forEach
+                val rating = texts.firstOrNull { RATING_RE.matches(it) }?.toFloatOrNull()
+                val title = card.descendants().firstOrNull { it.desc.isNotBlank() }?.desc
+                    ?: texts.firstOrNull { it != type && !RATING_RE.matches(it) } ?: return@forEach
+                out += ResultCard(title, type.uppercase(), rating, out.size)
+            }
+        return out
+    }
+
+    suspend fun openResult(index: Int): DetailInfo {
+        val card = resultCards().getOrNull(index) ?: throw DriverException("no result #$index on screen")
+        val info = openCard(card) ?: throw DriverException("detail page didn't open")
+        currentTitle = info.title
+        return info
+    }
+
+    private fun cardNode(card: ResultCard): AccessibilityNodeInfo? {
+        val all = nodes()
+        val minTop = (all.firstOrNull { it.cls == "EditText" }?.rect?.bottom ?: 0) + 60
+        return all.filter { it.isClickable && it.rect.top > minTop && it.rect.centerX() > sidebarRight() }
+            .filter { n -> n.descendants().any { TYPE_RE.matches(it.txt.trim()) } }
+            .getOrNull(card.index)
+    }
+
+    /** Opens a result's detail page: a11y click first, then a real tap if nothing happened. */
+    private suspend fun openCard(card: ResultCard): DetailInfo? {
+        dismissIme()
+        val node = cardNode(card) ?: return null
+        val r = node.rect
+        click(node, "result #${card.index} ${card.title}")
+        waitFor(3500) { detailInfo() }?.let { return it }
+        if (detectScreen() == Screen.SEARCH) {
+            HeyLog.i("result click had no effect -> tap")
+            tap(r.centerX().toFloat(), r.centerY().toFloat())
+            waitFor(6000) { detailInfo() }?.let { return it }
+        }
+        return null
+    }
+
+    // ======================================================================
+    // Detail + matching
+    // ======================================================================
+
+    fun detailInfo(): DetailInfo? {
+        val all = nodes()
+        if (findText("Watch", nodes = all) == null) return null
+        val title = all.firstOrNull { it.cls == "ImageView" && it.desc.isNotBlank() && it.desc != "App icon" }?.desc
+            ?: all.firstOrNull { it.cls == "TextView" && it.txt.isNotBlank() && it.rect.centerX() > sidebarRight() }?.txt
+            ?: "?"
+        val metaNode = all.firstOrNull { YEAR_META_RE.containsMatchIn(it.txt) }
+        val year = metaNode?.let { YEAR_META_RE.find(it.txt)?.groupValues?.get(1)?.toIntOrNull() }
+        return DetailInfo(title, year, metaNode?.txt.orEmpty())
+    }
+
+    /**
+     * Search for [title], open the best match and return its detail info. If [year] is given,
+     * candidate results with the same title are opened in turn until the year matches.
+     */
+    suspend fun findAndOpen(title: String, year: Int?, kind: Kind?): DetailInfo {
+        val cards = search(title, kind)
+        if (cards.isEmpty()) throw DriverException("no results for '$title'")
+        val ranked = rankCards(cards, title, kind)
+        val tries = if (year != null) ranked.take(4) else ranked.take(1)
+        var fallback: DetailInfo? = null
+        for ((i, card) in tries.withIndex()) {
+            if (i > 0) returnToResults(title, kind)
+            val info = openCard(card) ?: continue
+            HeyLog.i("detail: ${info.title} ${info.meta}")
+            if (year == null || info.year == year) {
+                currentTitle = info.title
+                return info
+            }
+            if (fallback == null) fallback = info
+        }
+        // Nothing matched the year: go with the top-ranked result.
+        if (fallback != null) {
+            returnToResults(title, kind)
+            val info = openCard(ranked.first()) ?: throw DriverException("detail page didn't open")
+            HeyLog.i("no result matched year $year; using ${info.title} ${info.meta}")
+            currentTitle = info.title
+            return info
+        }
+        throw DriverException("couldn't open a result for '$title'")
+    }
+
+    /** From a detail page back to the same results (re-searching if CinemaHQ dropped them). */
+    private suspend fun returnToResults(title: String, kind: Kind?) {
+        if (detectScreen() == Screen.DETAIL) {
+            back()
+            waitFor(3000) { if (detectScreen() != Screen.DETAIL) true else null }
+            delay(300)
+        }
+        dismissIme()
+        if (detectScreen() != Screen.SEARCH || resultCards().isEmpty()) search(title, kind)
+    }
+
+    private fun rankCards(cards: List<ResultCard>, title: String, kind: Kind?): List<ResultCard> {
+        val want = norm(title)
+        fun score(c: ResultCard): Float {
+            val have = norm(c.title)
+            var s = when {
+                have == want -> 100f
+                have.startsWith(want) || want.startsWith(have) -> 60f
+                have.contains(want) -> 40f
+                else -> 0f
+            }
+            if (kind == Kind.MOVIE && c.type.startsWith("MOVIE")) s += 5f
+            if (kind == Kind.TV && (c.type.startsWith("TV") || c.type.contains("SHOW") || c.type.contains("SERIES"))) s += 5f
+            s += (c.rating ?: 0f)      // rated cards are the real releases; unrated ones are often noise
+            s -= c.index * 0.5f        // keep CinemaHQ's own ordering as the tie-breaker
+            return s
+        }
+        return cards.sortedByDescending(::score)
+    }
+
+    private fun norm(s: String) = s.lowercase()
+        .replace("&", " and ")
+        .replace(Regex("[^a-z0-9 ]"), " ")
+        .replace(Regex("^the "), "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+
+    // ======================================================================
+    // Sources
+    // ======================================================================
+
+    /** From a detail page, tap Watch and wait for providers to settle. */
+    suspend fun openSources(maxWaitMs: Long = 25_000): Int {
+        if (detectScreen() != Screen.SOURCES) {
+            val watch = findText("Watch") ?: throw DriverException("no Watch button (not on a detail page)")
+            click(watch, "Watch")
+            waitFor(8000) { if (detectScreen() == Screen.SOURCES) true else null }
+                ?: throw DriverException("sources screen didn't open")
+            triedKeys.clear()
+            currentSource = null
+        }
+        val start = SystemClock.elapsedRealtime()
+        var lastCount = -1
+        var stableSince = start
+        while (SystemClock.elapsedRealtime() - start < maxWaitMs) {
+            val all = nodes()
+            val searching = all.any { it.txt.startsWith("Searching providers") }
+            val count = all.firstNotNullOfOrNull { n ->
+                FOUND_RE.find(n.txt.trim())?.groupValues?.let { g -> (g[1].ifEmpty { g[2] }).toIntOrNull() }
+            } ?: 0
+            val now = SystemClock.elapsedRealtime()
+            if (count != lastCount) { lastCount = count; stableSince = now }
+            if (!searching && count > 0) break
+            // Don't wait for every slow provider: enough sources and nothing new for 2.5 s.
+            if (now - start > 6000 && count >= 4 && now - stableSince > 2500) break
+            // Slow providers trickle in for 20+ s; a good list is already there by ~10 s.
+            if (now - start > 10_000 && count >= 8) break
+            delay(400)
+        }
+        HeyLog.i("sources settled: $lastCount found after ${SystemClock.elapsedRealtime() - start} ms")
+        return lastCount
+    }
+
+    private fun sourceList(all: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? =
+        all.filter { it.isScrollable && it.rect.centerX() > sidebarRight() }
+            .firstOrNull { n -> n.descendants().any { it.desc == "Play" } }
+
+    private fun visibleRows(page: Int): List<Pair<SourceRow, AccessibilityNodeInfo>> {
+        val all = nodes()
+        val rows = all.filter { it.isClickable && it.descendants().any { d -> d.desc == "Play" } }
+        return rows.mapIndexed { i, n ->
+            val texts = n.descendants().map { it.txt.trim() }.filter { it.isNotEmpty() }
+            val label = texts.firstOrNull().orEmpty()
+            val tags = texts.drop(1)
+            val quality = (tags + label).firstNotNullOfOrNull { QUALITY_RE.find(it)?.value } ?: "?"
+            val format = tags.firstOrNull { FORMAT_RE.matches(it) } ?: "?"
+            SourceRow("$page:$i", label, label.substringBefore(" - ").trim(), quality, format.uppercase(), tags) to n
+        }
+    }
+
+    private fun rowSignature(): String =
+        nodes().filter { it.isClickable && it.descendants().any { d -> d.desc == "Play" } }
+            .joinToString("|") { "${it.rect.top}:${it.descendants().firstOrNull { d -> d.txt.isNotBlank() }?.txt}" }
+
+    /** Scrolls the sources list one page; returns false when the list didn't move (at an end). */
+    private suspend fun scrollSources(forward: Boolean): Boolean {
+        val list = sourceList(nodes()) ?: return false
+        val before = rowSignature()
+        list.performAction(
+            if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        )
+        delay(450)
+        if (rowSignature() != before) return true
+        val r = list.rect
+        val x = r.centerX().toFloat()
+        val (y1, y2) = if (forward) r.bottom - r.height() * 0.15f to r.top + r.height() * 0.15f
+        else r.top + r.height() * 0.15f to r.bottom - r.height() * 0.15f
+        swipe(x, y1, x, y2, 300)
+        delay(500)
+        return rowSignature() != before
+    }
+
+    private suspend fun scrollSourcesToTop() {
+        repeat(8) { if (!scrollSources(false)) return }
+    }
+
+    /** Collects up to [maxPages] pages of the sources list (scrolling), then returns to the top. */
+    suspend fun listSources(maxPages: Int = 3): List<SourceRow> {
+        if (detectScreen() != Screen.SOURCES) throw DriverException("not on the sources screen")
+        scrollSourcesToTop()
+        val out = ArrayList<SourceRow>()
+        for (page in 0 until maxPages) {
+            out += visibleRows(page).map { it.first }
+            if (page < maxPages - 1 && !scrollSources(true)) break
+        }
+        scrollSourcesToTop()
+        return out
+    }
+
+    /** Lower is better is NOT used: higher score = better. Least buffering beats resolution. */
+    fun sourceScore(r: SourceRow): Float {
+        val q = r.quality.lowercase()
+        var s = when {
+            q == "720p" -> 3.0f
+            q == "1080p" -> 2.9f
+            q == "480p" -> 1.8f
+            q.contains("4k") || q.contains("2160") -> 1.0f   // often mislabelled and slower to start
+            q == "cam" -> 0.2f
+            else -> 2.0f
+        }
+        if (r.format == "HLS") s += 0.5f
+        if (r.format == "MKV") s -= 0.4f
+        if (FOREIGN_RE.containsMatchIn(r.label + " " + r.tags.joinToString(" "))) s -= 2.5f
+        s += prefs.providerScore(r.provider) * 0.6f
+        return s
+    }
+
+    suspend fun playBestSource(exclude: Set<String> = triedKeys, excludeLabels: Set<String> = emptySet()): SourceRow {
+        val rows = listSources()
+        if (rows.isEmpty()) throw DriverException("no sources found")
+        val candidates = rows.filter { it.key !in exclude && it.label !in excludeLabels }
+        if (candidates.isEmpty()) throw DriverException("tried all ${rows.size} visible sources")
+        val best = candidates.withIndex()
+            .maxBy { (i, r) -> sourceScore(r) - i * 0.01f }   // earlier rows win ties
+            .value
+        HeyLog.i("picked source ${best.key} ${best.label} ${best.quality}/${best.format} score=%.2f".format(sourceScore(best)))
+        playSource(best)
+        return best
+    }
+
+    suspend fun playSource(row: SourceRow) {
+        val page = row.key.substringBefore(':').toInt()
+        val idx = row.key.substringAfter(':').toInt()
+        scrollSourcesToTop()
+        repeat(page) { scrollSources(true) }
+        val visible = visibleRows(page)
+        val target = visible.getOrNull(idx)?.takeIf { it.first.label == row.label }
+            ?: visible.firstOrNull { it.first.label == row.label && it.first.key !in triedKeys }
+            ?: throw DriverException("source ${row.label} no longer visible")
+        triedKeys += row.key
+        currentSource = row
+        prefs.lastSource = "${row.provider}|${row.label}"
+        click(target.second, "source ${row.label}")
+    }
+
+    /** Called after "it keeps buffering" etc.: penalise this provider, go back, play the next best. */
+    suspend fun nextSource(reason: String): SourceRow {
+        // After a service restart the in-memory state is gone; fall back to the persisted source.
+        val bad = currentSource?.let { it.provider to it.label }
+            ?: prefs.lastSource.takeIf { it.contains('|') }?.let { it.substringBefore('|') to it.substringAfter('|') }
+        bad?.let { prefs.recordProvider(it.first, -1f) }
+        HeyLog.i("next source requested ($reason); leaving ${bad?.second ?: "unknown source"}")
+        var s = detectScreen()
+        var presses = 0
+        while (s != Screen.SOURCES && presses < 3) {
+            if (s == Screen.DETAIL) { openSources(); s = Screen.SOURCES; break }
+            back(); presses++
+            delay(1000)
+            s = ensureReady()
+        }
+        if (s != Screen.SOURCES) throw DriverException("couldn't get back to the sources list (on $s)")
+        return playBestSource(triedKeys, setOfNotNull(bad?.second))
+    }
+
+    /** Reward the current source when playback is accepted (e.g. user never complained). */
+    fun markCurrentGood() { currentSource?.let { prefs.recordProvider(it.provider, +0.3f) } }
+
+    // ======================================================================
+    // Playback control
+    // ======================================================================
+
+    fun mediaKey(code: Int) {
+        val am = svc.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val t = SystemClock.uptimeMillis()
+        am.dispatchMediaKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_DOWN, code, 0))
+        am.dispatchMediaKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, code, 0))
+        HeyLog.i("media key ${KeyEvent.keyCodeToString(code)}")
+    }
+
+    // CinemaHQ's player (ExoPlayer + Compose overlay) registers no MediaSession, so media keys do
+    // nothing. Its controls auto-hide; a tap on the video shows them (and a second tap hides them),
+    // so only tap when the wanted button isn't already visible.
+
+    private fun isPlayer(all: List<AccessibilityNodeInfo>) =
+        all.any { it.viewIdResourceName?.endsWith("exo_content_frame") == true }
+
+    private suspend fun pressPlayerButton(desc: String): Boolean {
+        var all = nodes()
+        if (!isPlayer(all)) throw DriverException("no video is playing")
+        all.firstOrNull { it.desc.equals(desc, true) }?.let { return click(it, "player $desc") }
+        val other = if (desc == "Pause") "Play" else "Pause"
+        if (all.any { it.desc.equals(other, true) }) {
+            HeyLog.i("player already in the requested state ($other showing)")
+            return true
+        }
+        val r = displayRect()
+        tap(r.centerX().toFloat(), r.centerY().toFloat())
+        val btn = waitFor(1500, 150) { nodes().firstOrNull { it.desc.equals(desc, true) || it.desc.equals(other, true) } }
+            ?: throw DriverException("player controls didn't appear")
+        if (btn.desc.equals(other, true)) { HeyLog.i("player already ${if (desc == "Pause") "paused" else "playing"}"); return true }
+        return click(btn, "player $desc")
+    }
+
+    suspend fun pause() { pressPlayerButton("Pause") }
+
+    suspend fun resume() { pressPlayerButton("Play") }
+
+    /** Current position/duration from the player overlay (shows controls if needed). */
+    fun playerTimes(): Pair<String, String>? {
+        val times = nodes().map { it.txt.trim() }.filter { TIME_RE.matches(it) }
+        return if (times.size >= 2) times[0] to times[1] else null
+    }
+
+    /** Full macro: search, pick the right title (year-aware), open sources, play the best one. */
+    suspend fun play(title: String, year: Int?, kind: Kind?): String {
+        val t0 = SystemClock.elapsedRealtime()
+        val info = findAndOpen(title, year, kind)
+        val found = openSources()
+        if (found == 0) throw DriverException("no sources for ${info.title}")
+        val src = playBestSource(emptySet())
+        val secs = (SystemClock.elapsedRealtime() - t0) / 1000.0
+        return "Playing ${info.title} (${info.meta}) from ${src.label} ${src.quality}/${src.format} — %.1fs".format(secs)
+    }
+
+    fun displayRect(): Rect = appRoot()?.rect?.takeIf { !it.isEmpty }
+        ?: Rect(0, 0, svc.resources.displayMetrics.widthPixels, svc.resources.displayMetrics.heightPixels)
+
+    companion object {
+        val SIDEBAR_ORDER = listOf("Search", "Movies", "TV Shows", "Live TV", "Anime", "Music", "Games",
+            "Favourites", "Downloads", "History", "Services", "Settings")
+        val SIDEBAR_LABELS = SIDEBAR_ORDER.toSet()
+        private val TYPE_RE = Regex("^(MOVIE|TV|TV SHOW|SHOW|SERIES|ANIME|EPISODE)$", RegexOption.IGNORE_CASE)
+        private val RATING_RE = Regex("^\\d{1,2}(\\.\\d)?$")
+        private val YEAR_META_RE = Regex("^((?:19|20)\\d{2})\\s*•")
+        private val TIME_RE = Regex("^\\d{1,2}(:\\d{2}){1,2}$")
+        // "18 found" (Shield, while loading) or the "All (58)" filter chip (both layouts).
+        private val FOUND_RE = Regex("^(?:(\\d+) found|All \\((\\d+)\\))$")
+        private val FOREIGN_RE = Regex("(?i)\\b(hindi|tamil|telugu|malayalam|kannada|bengali|urdu|spanish|español|latino|castellano|french|français|german|deutsch|italian|italiano|portuguese|russian|turkish|arabic|korean|japanese|dub(bed)?)\\b")
+        private val QUALITY_RE = Regex("(?i)\\b(4K|2160p|1440p|1080p|720p|480p|360p|CAM|HD|SD)\\b")
+        private val FORMAT_RE = Regex("(?i)^(HLS|MKV|MP4|DASH|M3U8)$")
+    }
+}
