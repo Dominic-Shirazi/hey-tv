@@ -61,3 +61,43 @@ Source picking also learned: raw files with AV1/HEVC/10-bit/HDR are penalised (a
 decode them in hardware; an AV1 MKV never started on the emulator); every pick is confirmed by
 waiting for the player (up to 25 s while loading) and falls through to the next source if it never
 opens; providers that start in < 8 s get +0.25.
+
+## Talk-back + TV episodes (M3)
+
+**Talk-back** goes through Voicebox on Head-PC (`POST {tts_base_url}/generate/stream`, profile "Coach").
+Voicebox listens on all interfaces: LAN `http://192.168.0.2:17493`, Tailscale `http://100.89.163.64:17493`,
+emulator `http://10.0.2.2:17493`. Generation takes ~1.5-4 s per phrase; clips are cached on the phone by text
+(`cache/tts`, newest 200), and fixed phrases are pre-fetched at startup on a separate thread.
+
+- Acknowledgement while slow work runs: "Finding Iron Man." / "Putting on Severance, season 2, episode 3." /
+  "Okay, trying another source." / "Next episode."
+- A successful play says nothing more (the video starting is the answer). Failures and questions are spoken.
+- "Play Severance" (a show, no episode) asks "Severance has 3 seasons. Which season and episode?" and then
+  listens again without the wake word; "Season 2, episode 3" continues on the open show page.
+- Playback uses transient audio focus with ducking (USAGE_ASSISTANT). The wake word is ignored while it speaks.
+- If Voicebox is unreachable, failures fall back to the NACK beep. `/config {"talk_back": false}` turns it off.
+- `POST /command {"text": ..., "speak": true|false, "listen_reply": bool}`; MCP `command` doesn't speak.
+
+**TV shows in CinemaHQ 9.1** (TV layout):
+- A show's page has no Watch button: header, a "Seasons" row of single-select chips ("Season 1"...), then
+  episode rows `E3: Title` with a `Play` button (and "Mark as watched"). TV focus often scrolls the page down to
+  the first episode, so the driver scrolls back up before reading the title or seasons.
+- Long shows: the chip row is its own horizontal scroller (the page scroller contains it too, so pick the
+  smallest scroller holding the chips).
+- Episode Play opens a separate small window "What would you like to do?" with Watch / Download -> Watch ->
+  the same Sources screen as films (subtitle "Show S1E1"). Back from Sources returns to the show page.
+- Meta line for shows is "2022 - 2025 • ".
+
+**Search tab gotchas**: the Movies / TV Shows / Anime... chips are a single-select tab row that stays on the
+last choice, and each tab caches its last query's results. Pick the tab *before* typing, clear the field first,
+and only accept results that match the query and the tab's type. An untyped "play X" with no year checks both
+tabs and takes the better-rated exact match (Iron Man film 7.7 > 1994 cartoon; Severance show 8.4 > 2006 film);
+that costs ~6 s extra.
+
+Commands: "play severance season 2 episode 3", "season two episode three" (follow-up, number words OK),
+"episode 4", "S2E5", "next episode" (rolls over to the next season). MCP: `play_title` takes season/episode,
+`next_episode`.
+
+Verified on the emulator: Severance S2E3 via follow-up (23.5 s), next episode S2E3->S2E4 (25 s), S1E9 -> next ->
+S2E1 rollover, Grey's Anatomy S17E12 (season row scrolled, 29 s), voice loop with the spoken question (injected
+Voicebox audio).

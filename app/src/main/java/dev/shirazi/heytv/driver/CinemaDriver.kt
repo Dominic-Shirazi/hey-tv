@@ -29,11 +29,11 @@ private const val CINEMA_ACTIVITY = "com.app.mlounge.MainActivity"
 
 enum class Kind { MOVIE, TV }
 
-enum class Screen { NOT_RUNNING, PERMISSION, PROFILE, UPDATE, EARN, CLOUD, INTERFACE, SEARCH, DETAIL, SOURCES, BROWSE, PLAYER_OR_OTHER }
+enum class Screen { NOT_RUNNING, PERMISSION, PROFILE, UPDATE, EARN, CLOUD, INTERFACE, SEARCH, DETAIL, SHOW, EPISODE_MENU, SOURCES, BROWSE, PLAYER_OR_OTHER }
 
 data class ResultCard(val title: String, val type: String, val rating: Float?, val index: Int)
 
-data class DetailInfo(val title: String, val year: Int?, val meta: String)
+data class DetailInfo(val title: String, val year: Int?, val meta: String, val isShow: Boolean = false)
 
 data class SourceRow(
     val key: String,       // "page:index" position key in the sources list
@@ -44,7 +44,12 @@ data class SourceRow(
     val tags: List<String>,
 )
 
-class DriverException(msg: String) : Exception(msg)
+open class DriverException(msg: String) : Exception(msg)
+
+/** A show was found but the request didn't say which season/episode. */
+class NeedEpisodeException(val show: String, val seasons: List<Int>) : DriverException("$show: which season and episode?")
+
+class NoSuchEpisodeException(msg: String) : DriverException(msg)
 
 class CinemaDriver(private val svc: AccessibilityService, private val prefs: Prefs) {
 
@@ -54,6 +59,12 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
     var currentSource: SourceRow? = null
         private set
     private val triedKeys = linkedSetOf<String>()
+    var currentShow: String? = null
+        private set
+    var currentSeason: Int? = null
+        private set
+    var currentEpisode: Int? = null
+        private set
 
     // ======================================================================
     // Low-level access
@@ -141,6 +152,8 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
         if (root.packageName?.toString() != CINEMA_PKG) return Screen.NOT_RUNNING
         val all = root.flatten()
         val texts = all.map { it.txt.trim() }.toSet()
+        // The episode "Watch / Download" popup is its own (smaller) window.
+        if (pkg == CINEMA_PKG && active.flatten().any { it.txt.trim() == EPISODE_MENU_TEXT }) return Screen.EPISODE_MENU
         return when {
             "Who is watching?" in texts -> Screen.PROFILE
             "Update Available" in texts -> Screen.UPDATE
@@ -149,6 +162,9 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
             "Choose Your Interface" in texts -> Screen.INTERFACE
             "Sources" in texts && all.any { it.txt.endsWith(" found") || it.txt.startsWith("Searching providers") || it.desc == "Play" } -> Screen.SOURCES
             "Watch" in texts && "Synopsis" in texts -> Screen.DETAIL
+            // A show page has no Watch button: a Seasons chip row, then episodes with Play buttons.
+            // When focus has scrolled it down, only the episode rows are left in the tree.
+            "Seasons" in texts || (all.any { it.desc == "Mark as watched" } && all.any { EP_RE.containsMatchIn(it.txt) }) -> Screen.SHOW
             all.any { it.cls == "EditText" } -> Screen.SEARCH
             hasSidebar(all) -> Screen.BROWSE
             else -> Screen.PLAYER_OR_OTHER
@@ -280,22 +296,50 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
 
     suspend fun search(query: String, kind: Kind?): List<ResultCard> {
         openSearch()
+        // The Movies / TV Shows / Anime ... chips are a single-select tab row that stays on the
+        // last choice (Movies by default), and each tab caches its last query's results: switching
+        // tabs after typing shows stale cards. So pick the tab first, then type.
+        // Clear first too: retyping the same text doesn't re-run the search.
+        if (searchField()?.txt?.isNotBlank() == true) {
+            findDesc("Clear")?.let { click(it, "clear search"); delay(400) }
+        }
+        if (kind != null) {
+            selectChip(if (kind == Kind.TV) "TV Shows" else "Movies")
+            delay(500)
+        }
         typeIntoSearch(query)
         dismissIme()
-        kind?.let { selectChip(if (it == Kind.TV) "TV Shows" else "Movies") }
         delay(900)
-        // Results load async; wait until the card list is non-empty and stable.
-        var last = ""
-        var stable = 0
-        val cards = waitFor(10_000, 300) {
-            val c = resultCards()
-            val sig = c.joinToString("|") { it.title }
-            if (c.isNotEmpty() && sig == last) stable++ else stable = 0
-            last = sig
-            if (stable >= 2) c else null
-        } ?: resultCards()
+        val cards = stableResults(query, kind)
         HeyLog.i("results: " + cards.take(8).joinToString { "${it.title}(${it.type}${it.rating?.let { r -> " $r" } ?: ""})" })
         return cards
+    }
+
+
+    /**
+     * Results load async; wait until the card list is non-empty, stable, and fresh: either it
+     * has a card matching [query]. After 4 s take whatever is stable.
+     */
+    private suspend fun stableResults(query: String, kind: Kind?): List<ResultCard> {
+        val start = SystemClock.elapsedRealtime()
+        var last = ""
+        var stable = 0
+        return waitFor(10_000, 300) {
+            val c = resultCards()
+            val sig = c.joinToString("|") { it.title + it.type }
+            if (c.isNotEmpty() && sig == last) stable++ else stable = 0
+            last = sig
+            // A changed list isn't proof (the tab switch can show the old query's films), so wait
+            // for a title match; a query with no matches is accepted after 4 s.
+            // The tab switch also lags: the cards must be of the selected tab's type.
+            val rightTab = when (kind) {
+                Kind.MOVIE -> c.all { it.type.startsWith("MOVIE") }
+                Kind.TV -> c.all { it.type.startsWith("TV") || it.type.contains("SHOW") || it.type.contains("SERIES") }
+                null -> true
+            }
+            val fresh = rightTab && c.any { titleScore(it.title, query) > 0f } || SystemClock.elapsedRealtime() - start > 5000
+            if (stable >= 2 && fresh) c else null
+        } ?: resultCards()
     }
 
     private fun searchField() = nodes().firstOrNull { it.cls == "EditText" }
@@ -418,13 +462,17 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
         val node = cardNode(card) ?: return null
         val r = node.rect
         click(node, "result #${card.index} ${card.title}")
-        waitFor(3500) { detailInfo() }?.let { return it }
-        if (detectScreen() == Screen.SEARCH) {
+        fun opened() = detectScreen().takeIf { it == Screen.DETAIL || it == Screen.SHOW }
+        var s = waitFor(3500) { opened() }
+        if (s == null && detectScreen() == Screen.SEARCH) {
             HeyLog.i("result click had no effect -> tap")
             tap(r.centerX().toFloat(), r.centerY().toFloat())
-            waitFor(6000) { detailInfo() }?.let { return it }
+            s = waitFor(6000) { opened() }
         }
-        return null
+        if (s == null) return null
+        // TV focus can land on the first episode and scroll the header (title, seasons) away.
+        if (s == Screen.SHOW) { delay(400); scrollPageToTop() }
+        return waitFor(2500) { detailInfo() }
     }
 
     // ======================================================================
@@ -433,13 +481,14 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
 
     fun detailInfo(): DetailInfo? {
         val all = nodes()
-        if (findText("Watch", nodes = all) == null) return null
+        val seasons = findText("Seasons", nodes = all)
+        if (findText("Watch", nodes = all) == null && seasons == null) return null
         val title = all.firstOrNull { it.cls == "ImageView" && it.desc.isNotBlank() && it.desc != "App icon" }?.desc
             ?: all.firstOrNull { it.cls == "TextView" && it.txt.isNotBlank() && it.rect.centerX() > sidebarRight() }?.txt
             ?: "?"
         val metaNode = all.firstOrNull { YEAR_META_RE.containsMatchIn(it.txt) }
         val year = metaNode?.let { YEAR_META_RE.find(it.txt)?.groupValues?.get(1)?.toIntOrNull() }
-        return DetailInfo(title, year, metaNode?.txt.orEmpty())
+        return DetailInfo(title, year, metaNode?.txt.orEmpty(), isShow = seasons != null)
     }
 
     /**
@@ -447,53 +496,74 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
      * candidate results with the same title are opened in turn until the year matches.
      */
     suspend fun findAndOpen(title: String, year: Int?, kind: Kind?): DetailInfo {
-        val cards = search(title, kind)
-        if (cards.isEmpty()) throw DriverException("no results for '$title'")
-        val ranked = rankCards(cards, title, kind)
-        val tries = if (year != null) ranked.take(4) else ranked.take(1)
-        var fallback: DetailInfo? = null
-        for ((i, card) in tries.withIndex()) {
-            if (i > 0) returnToResults(title, kind)
-            val info = openCard(card) ?: continue
-            HeyLog.i("detail: ${info.title} ${info.meta}")
-            if (year == null || info.year == year) {
-                currentTitle = info.title
-                return info
+        if (kind == null && year == null) {
+            // "play severance": a film and a show can share the exact title. Look in both tabs and
+            // take the better-rated exact match (Iron Man the film 7.7 beats the 1994 cartoon;
+            // Severance the show 8.4 beats the 2006 film). Ties go to the film.
+            fun best(cards: List<ResultCard>) = cards.filter { titleScore(it.title, title) >= 100f }.maxOfOrNull { it.rating ?: 0f }
+            val m = best(search(title, Kind.MOVIE))
+            val t = best(search(title, Kind.TV))
+            val pick = when { t == null -> Kind.MOVIE; m == null -> Kind.TV; t > m -> Kind.TV; else -> Kind.MOVIE }
+            HeyLog.i("'$title': best film ${m ?: "-"}, best show ${t ?: "-"} -> ${pick.name.lowercase()}")
+            if (m != null || t != null) return findAndOpen(title, null, pick)
+        }
+        // Search is filtered by a sticky Movies / TV Shows tab, so an untyped request tries films
+        // first and shows second (a film that matches the title wins over a same-named show).
+        val kinds = if (kind != null) listOf(kind) else listOf(Kind.MOVIE, Kind.TV)
+        var fallback: Kind? = null
+        for ((ki, k) in kinds.withIndex()) {
+            val cards = search(title, k)
+            val ranked = rankCards(cards, title, k)
+            val matching = ranked.filter { titleScore(it.title, title) > 0f }
+            if (matching.isEmpty() && ki < kinds.lastIndex) { HeyLog.i("no ${k.name.lowercase()} titled '$title'"); continue }
+            if (ranked.isEmpty()) continue
+            if (fallback == null) fallback = k
+            val tries = if (year != null) ranked.take(4) else ranked.take(1)
+            for ((i, card) in tries.withIndex()) {
+                if (i > 0) returnToResults(title, k)
+                val info = openCard(card) ?: continue
+                HeyLog.i("detail: ${info.title} ${info.meta}")
+                if (year == null || info.year == year) {
+                    currentTitle = info.title
+                    return info
+                }
             }
-            if (fallback == null) fallback = info
+            if (ki < kinds.lastIndex) returnToResults(title, k)
         }
-        // Nothing matched the year: go with the top-ranked result.
-        if (fallback != null) {
-            returnToResults(title, kind)
-            val info = openCard(ranked.first()) ?: throw DriverException("detail page didn't open")
-            HeyLog.i("no result matched year $year; using ${info.title} ${info.meta}")
-            currentTitle = info.title
-            return info
-        }
-        throw DriverException("couldn't open a result for '$title'")
+        // Nothing matched the year: go with the top-ranked result of the first list that had one.
+        val k = fallback ?: throw DriverException("no results for '$title'")
+        val best = rankCards(search(title, k), title, k).firstOrNull() ?: throw DriverException("no results for '$title'")
+        val info = openCard(best) ?: throw DriverException("detail page didn't open")
+        HeyLog.i("no result matched year $year; using ${info.title} ${info.meta}")
+        currentTitle = info.title
+        return info
     }
 
     /** From a detail page back to the same results (re-searching if CinemaHQ dropped them). */
     private suspend fun returnToResults(title: String, kind: Kind?) {
-        if (detectScreen() == Screen.DETAIL) {
+        if (detectScreen().let { it == Screen.DETAIL || it == Screen.SHOW }) {
             back()
-            waitFor(3000) { if (detectScreen() != Screen.DETAIL) true else null }
+            waitFor(3000) { if (detectScreen().let { it != Screen.DETAIL && it != Screen.SHOW }) true else null }
             delay(300)
         }
         dismissIme()
         if (detectScreen() != Screen.SEARCH || resultCards().isEmpty()) search(title, kind)
     }
 
-    private fun rankCards(cards: List<ResultCard>, title: String, kind: Kind?): List<ResultCard> {
+    private fun titleScore(cardTitle: String, title: String): Float {
         val want = norm(title)
+        val have = norm(cardTitle)
+        return when {
+            have == want -> 100f
+            have.startsWith(want) || want.startsWith(have) -> 60f
+            have.contains(want) -> 40f
+            else -> 0f
+        }
+    }
+
+    private fun rankCards(cards: List<ResultCard>, title: String, kind: Kind?): List<ResultCard> {
         fun score(c: ResultCard): Float {
-            val have = norm(c.title)
-            var s = when {
-                have == want -> 100f
-                have.startsWith(want) || want.startsWith(have) -> 60f
-                have.contains(want) -> 40f
-                else -> 0f
-            }
+            var s = titleScore(c.title, title)
             if (kind == Kind.MOVIE && c.type.startsWith("MOVIE")) s += 5f
             if (kind == Kind.TV && (c.type.startsWith("TV") || c.type.contains("SHOW") || c.type.contains("SERIES"))) s += 5f
             s += (c.rating ?: 0f)      // rated cards are the real releases; unrated ones are often noise
@@ -509,6 +579,182 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
         .replace(Regex("^the "), "")
         .replace(Regex("\\s+"), " ")
         .trim()
+
+    // ======================================================================
+    // TV shows: Seasons chip row -> episode rows ("E3: Title" + Play) -> Watch/Download popup
+    // ======================================================================
+
+    /** The show page's main vertical scroller (right of the sidebar, the biggest one). */
+    private fun pageScroller(all: List<AccessibilityNodeInfo> = nodes()) =
+        all.filter { it.isScrollable && it.rect.centerX() > sidebarRight() }
+            .maxByOrNull { it.rect.width().toLong() * it.rect.height() }
+
+    private fun pageSignature(): String =
+        nodes().filter { it.rect.centerX() > sidebarRight() && it.txt.isNotBlank() }
+            .take(14).joinToString("|") { "${it.rect.top}:${it.txt.take(24)}" }
+
+    /** Scrolls the page one step; false when it didn't move (at an end). */
+    private suspend fun scrollPage(forward: Boolean): Boolean {
+        val list = pageScroller() ?: return false
+        val before = pageSignature()
+        list.performAction(if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+        delay(450)
+        if (pageSignature() != before) return true
+        val r = list.rect
+        val x = r.centerX().toFloat()
+        val (y1, y2) = if (forward) r.bottom - r.height() * 0.2f to r.top + r.height() * 0.2f
+        else r.top + r.height() * 0.2f to r.bottom - r.height() * 0.2f
+        swipe(x, y1, x, y2, 300)
+        delay(500)
+        return pageSignature() != before
+    }
+
+    private suspend fun scrollPageToTop() {
+        repeat(12) {
+            if (findText("Seasons")?.let { s -> s.rect.top > 0 } == true && findDesc("Back") != null) return
+            if (!scrollPage(false)) return
+        }
+    }
+
+    private fun seasonChip(n: Int) = nodes().firstOrNull { it.txt.trim().equals("Season $n", true) }
+
+    /** Season numbers whose chips are currently in the tree. */
+    fun seasonNumbers(): List<Int> =
+        nodes().mapNotNull { SEASON_RE.matchEntire(it.txt.trim())?.groupValues?.get(1)?.toIntOrNull() }.distinct().sorted()
+
+    private fun episodeRows(): List<Pair<Int, AccessibilityNodeInfo>> =
+        nodes().mapNotNull { n -> EP_RE.find(n.txt.trim())?.groupValues?.get(1)?.toIntOrNull()?.let { it to n } }
+
+    private fun episodeSignature() = episodeRows().take(3).joinToString("|") { it.second.txt }
+
+    /** On a show page: tap the "Season [n]" chip (scrolling the chip row if it's off to the side). */
+    suspend fun selectSeason(n: Int) {
+        scrollPageToTop()
+        var chip = seasonChip(n)
+        if (chip == null) {
+            // Long-running shows: the chip row scrolls sideways (accessibility scroll, then D-pad).
+            // The page scroller contains the chips too: take the smallest scroller that does.
+            fun chipRow() = nodes().filter { it.isScrollable && it.descendants().any { d -> SEASON_RE.matches(d.txt.trim()) } }
+                .minByOrNull { it.rect.width().toLong() * it.rect.height() }
+            for (i in 0 until 10) {
+                val row = chipRow()
+                val last = seasonNumbers().maxOrNull() ?: break
+                if (last > n) break
+                row?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                delay(450)
+                if (seasonNumbers().maxOrNull() == last) {
+                    // Accessibility scroll ignored: drag the row right-to-left instead.
+                    val r = row?.rect ?: seasonChip(last)?.rect
+                    if (r != null) {
+                        val y = r.centerY().toFloat()
+                        swipe(r.right - r.width() * 0.1f, y, r.left + r.width() * 0.2f, y, 350)
+                        delay(500)
+                    }
+                }
+                HeyLog.i("season row scrolled: now up to Season ${seasonNumbers().maxOrNull()}")
+                chip = seasonChip(n)
+                if (chip != null || seasonNumbers().maxOrNull() == last) break
+            }
+        }
+        if (chip == null) {
+            val have = seasonNumbers()
+            throw NoSuchEpisodeException(
+                "${currentShow ?: "This show"} has no season $n" + if (have.isNotEmpty()) " (seasons ${have.first()}-${have.last()})" else "")
+        }
+        val before = episodeSignature()
+        click(chip, "Season $n")
+        // Episodes reload async; the signature doesn't change if that season was already selected.
+        waitFor(3000, 200) { if (episodeSignature().let { it.isNotEmpty() && it != before }) true else null }
+        delay(400)
+    }
+
+    /** On a show page with [season] selected: find "E[episode]:" and start it (through the Watch popup). */
+    suspend fun playEpisode(season: Int, episode: Int) {
+        var row: AccessibilityNodeInfo? = null
+        for (step in 0 until 30) {
+            val rows = episodeRows()
+            row = rows.firstOrNull { it.first == episode }?.second
+            if (row != null) break
+            val forward = rows.isEmpty() || rows.maxOf { it.first } < episode
+            if (!scrollPage(forward)) break
+        }
+        val target = row ?: run {
+            val last = episodeRows().maxOfOrNull { it.first }
+            throw NoSuchEpisodeException("Season $season has no episode $episode" + (last?.let { " (last is $it)" } ?: ""))
+        }
+        val cy = target.rect.centerY()
+        val play = nodes().filter { it.desc == "Play" }
+            .minByOrNull { kotlin.math.abs(it.rect.centerY() - cy) }
+            ?.takeIf { kotlin.math.abs(it.rect.centerY() - cy) < 160 }
+            ?: throw DriverException("no Play button next to ${target.txt}")
+        click(play, "episode ${target.txt.trim()}")
+        val s = waitFor(6000) { detectScreen().takeIf { it == Screen.EPISODE_MENU || it == Screen.SOURCES } }
+            ?: throw DriverException("episode didn't open (on ${detectScreen()})")
+        if (s == Screen.EPISODE_MENU) {
+            val watch = activeRoot()?.flatten()?.firstOrNull { it.txt.trim().equals("Watch", true) }
+                ?: throw DriverException("no Watch option in the episode menu")
+            click(watch, "episode menu: Watch")
+            waitFor(8000) { if (detectScreen() == Screen.SOURCES) true else null }
+                ?: throw DriverException("sources screen didn't open for the episode")
+        }
+        triedKeys.clear()
+        currentSource = null
+        currentSeason = season
+        currentEpisode = episode
+        currentShow?.let { prefs.lastEpisode = "$it|$season|$episode" }
+    }
+
+    /** On the show page, [season]/[episode] -> sources -> best source playing. */
+    private suspend fun playEpisodeAndSource(season: Int, episode: Int): SourceRow {
+        selectSeason(season)
+        playEpisode(season, episode)
+        val found = openSources()
+        if (found == 0) throw DriverException("no sources for S${season}E$episode")
+        return playBestSource(emptySet())
+    }
+
+    /** From anywhere (player, sources, show page) back to [show]'s page; re-searches if needed. */
+    private suspend fun backToShow(show: String) {
+        var s = detectScreen()
+        var presses = 0
+        while (s != Screen.SHOW && presses < 4 && s !in setOf(Screen.BROWSE, Screen.SEARCH, Screen.NOT_RUNNING)) {
+            back(); presses++
+            delay(1000)
+            s = ensureReady()
+        }
+        if (s == Screen.SHOW) {
+            scrollPageToTop()
+            if (detailInfo()?.let { norm(it.title) == norm(show) } == true) { currentShow = show; return }
+        }
+        val info = findAndOpen(show, null, Kind.TV)
+        if (!info.isShow) throw DriverException("couldn't find the show page for $show")
+        currentShow = info.title
+    }
+
+    private fun lastEpisodeState(): Triple<String, Int, Int>? {
+        val show = currentShow; val s = currentSeason; val e = currentEpisode
+        if (show != null && s != null && e != null) return Triple(show, s, e)
+        val p = prefs.lastEpisode.split('|')
+        if (p.size != 3) return null
+        return Triple(p[0], p[1].toIntOrNull() ?: return null, p[2].toIntOrNull() ?: return null)
+    }
+
+    /** "next episode": the following episode, rolling over to the next season's first. */
+    suspend fun nextEpisode(): String {
+        val (show, season, episode) = lastEpisodeState() ?: throw DriverException("no episode has been played yet")
+        backToShow(show)
+        val src = try {
+            playEpisodeAndSource(season, episode + 1)
+        } catch (e: NoSuchEpisodeException) {
+            HeyLog.i("no S${season}E${episode + 1}; trying season ${season + 1}")
+            if (seasonChip(season + 1) == null && (seasonNumbers().maxOrNull() ?: 0) <= season) {
+                scrollPageToTop()
+                if (seasonChip(season + 1) == null) throw DriverException("that was the last episode of $show")
+            }
+            playEpisodeAndSource(season + 1, 1)
+        }
+        return "Playing $show S${currentSeason}E$currentEpisode from ${src.label} ${src.quality}/${src.format}"
+    }
 
     // ======================================================================
     // Sources
@@ -699,6 +945,11 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
         var presses = 0
         while (s != Screen.SOURCES && presses < 3) {
             if (s == Screen.DETAIL) { openSources(); s = Screen.SOURCES; break }
+            if (s == Screen.SHOW) {
+                val (_, season, episode) = lastEpisodeState() ?: break
+                selectSeason(season); playEpisode(season, episode); openSources()
+                s = Screen.SOURCES; break
+            }
             back(); presses++
             delay(1000)
             s = ensureReady()
@@ -757,9 +1008,21 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
     }
 
     /** Full macro: search, pick the right title (year-aware), open sources, play the best one. */
-    suspend fun play(title: String, year: Int?, kind: Kind?): String {
+    suspend fun play(title: String, year: Int?, kind: Kind?, season: Int? = null, episode: Int? = null): String {
         val t0 = SystemClock.elapsedRealtime()
-        val info = findAndOpen(title, year, kind)
+        // A follow-up like "season 2 episode 3" while the show page is open skips the search.
+        val onPage = if (season != null && detectScreen() == Screen.SHOW) {
+            scrollPageToTop(); detailInfo()?.takeIf { it.isShow && norm(it.title) == norm(title) }
+        } else null
+        val info = onPage ?: findAndOpen(title, year, if (season != null) Kind.TV else kind)
+        if (info.isShow) {
+            currentShow = info.title
+            if (season == null) throw NeedEpisodeException(info.title, seasonNumbers())
+            val src = playEpisodeAndSource(season, episode ?: 1)
+            val secs = (SystemClock.elapsedRealtime() - t0) / 1000.0
+            return "Playing ${info.title} S${season}E${episode ?: 1} from ${src.label} ${src.quality}/${src.format} — %.1fs".format(secs)
+        }
+        currentShow = null; currentSeason = null; currentEpisode = null; prefs.lastEpisode = ""
         val found = openSources()
         if (found == 0) throw DriverException("no sources for ${info.title}")
         val src = playBestSource(emptySet())
@@ -776,7 +1039,11 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
         val SIDEBAR_LABELS = SIDEBAR_ORDER.toSet()
         private val TYPE_RE = Regex("^(MOVIE|TV|TV SHOW|SHOW|SERIES|ANIME|EPISODE)$", RegexOption.IGNORE_CASE)
         private val RATING_RE = Regex("^\\d{1,2}(\\.\\d)?$")
-        private val YEAR_META_RE = Regex("^((?:19|20)\\d{2})\\s*•")
+        // "2008 • ..." for films, "2022 - 2025 • ..." / "2022 - • ..." for shows.
+        private val YEAR_META_RE = Regex("^((?:19|20)\\d{2})(?:\\s*-\\s*(?:(?:19|20)\\d{2})?)?\\s*•")
+        private val EP_RE = Regex("^E(\\d+):")
+        private val SEASON_RE = Regex("^Season (\\d+)$", RegexOption.IGNORE_CASE)
+        private const val EPISODE_MENU_TEXT = "What would you like to do?"
         private val TIME_RE = Regex("^\\d{1,2}(:\\d{2}){1,2}$")
         // "18 found" (Shield, while loading) or the "All (58)" filter chip (both layouts).
         private val FOUND_RE = Regex("^(?:(\\d+) found|All \\((\\d+)\\))$")

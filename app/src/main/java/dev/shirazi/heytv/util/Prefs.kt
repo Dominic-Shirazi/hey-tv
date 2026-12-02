@@ -75,6 +75,27 @@ class Prefs(context: Context) {
         get() = sp.getInt("duck_percent", 15)
         set(v) = sp.edit().putInt("duck_percent", v.coerceIn(0, 100)).apply()
 
+    // ---- talk-back (Voicebox on Head-PC, reachable on LAN and Tailscale) ----
+
+    /** Emulator: http://10.0.2.2:17493 */
+    var ttsBaseUrl: String
+        get() = sp.getString("tts_base_url", "http://192.168.0.2:17493")!!
+        set(v) = sp.edit().putString("tts_base_url", v.trim().trimEnd('/')).apply()
+
+    /** Voicebox profile: "Coach" (chatterbox_turbo). */
+    var ttsProfileId: String
+        get() = sp.getString("tts_profile_id", "b4305887-e690-4a54-b047-ba1bd10f2c06")!!
+        set(v) = sp.edit().putString("tts_profile_id", v.trim()).apply()
+
+    var talkBack: Boolean
+        get() = sp.getBoolean("talk_back", true)
+        set(v) = sp.edit().putBoolean("talk_back", v).apply()
+
+    /** "show|season|episode" last started, so "next episode" survives a service restart. */
+    var lastEpisode: String
+        get() = sp.getString("last_episode", "")!!
+        set(v) = sp.edit().putString("last_episode", v).apply()
+
     /** "provider|label" of the source last started, so next_source survives a service restart. */
     var lastSource: String
         get() = sp.getString("last_source", "")!!

@@ -32,6 +32,7 @@ import dev.shirazi.heytv.driver.CinemaAccessibilityService
 import dev.shirazi.heytv.util.HeyLog
 import dev.shirazi.heytv.util.Prefs
 import kotlinx.coroutines.runBlocking
+import dev.shirazi.heytv.command.CommandRouter
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.LinkedBlockingQueue
@@ -125,6 +126,8 @@ class VoiceService : Service() {
         var lastRawPlaying = audio.isMusicActive
         var rawSince = 0L
         var playingStable = lastRawPlaying
+        Speaker.get(this).warm(CommandRouter.COMMON_PHRASES)
+        var wasSpeaking = false
         rec.startRecording()
         state = "listening"
         HeyLog.i("voice: listening (threshold %.2f, +%.2f during playback)".format(prefs.wakeThreshold, prefs.wakePlaybackBoost))
@@ -158,6 +161,9 @@ class VoiceService : Service() {
 
                 if (eos.phase == EndOfSpeechDetector.Phase.IDLE) {
                     if (busy) continue
+                    // Don't let our own talk-back trigger the wake word; start fresh once it ends.
+                    if (Speaker.speaking) { wasSpeaking = true; continue }
+                    if (wasSpeaking) { wasSpeaking = false; wake.reset() }
                     // isMusicActive flickers around ExoPlayer buffering/pauses; every flip rebuilds
                     // the KWS stream (and loses a half-heard "hey"), so only switch after 1.5 s stable.
                     val rawPlaying = audio.isMusicActive
@@ -261,10 +267,18 @@ class VoiceService : Service() {
                 if (router == null) { HeyLog.w("voice: accessibility driver is off"); beep(ToneGenerator.TONE_PROP_NACK); return@execute }
                 state = "executing"
                 updateNotification("\"$text\"")
-                val r = runBlocking { router.handleText(text) }
+                val speaker = Speaker.get(this)
+                val r = runBlocking { router.handleText(text) { ack -> speaker.say(ack) } }
                 lastResult = (if (r.ok) "OK " else "FAIL ") + r.message
                 HeyLog.i("voice: ${lastResult}")
-                if (!r.ok) beep(ToneGenerator.TONE_PROP_NACK)
+                val speech = r.speech
+                if (speech != null) {
+                    speaker.say(speech) { spoke ->
+                        if (!spoke && !r.ok) beep(ToneGenerator.TONE_PROP_NACK)
+                        // A question ("Which season and episode?"): listen for the answer right away.
+                        if (r.expectReply) talkRequested = true
+                    }
+                } else if (!r.ok) beep(ToneGenerator.TONE_PROP_NACK)
             } finally {
                 busy = false
                 state = "listening"

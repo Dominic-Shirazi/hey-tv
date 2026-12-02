@@ -85,11 +85,14 @@ class MainActivity : Activity() {
         col.addView(url)
         col.addView(key)
         col.addView(stt)
+        val tts = EditText(this).apply { setText(prefs.ttsBaseUrl); setSingleLine(); hint = "Voicebox base URL (talk-back)" }
+        col.addView(tts)
         col.addView(Button(this).apply {
-            text = "Save LLM / STT settings"
+            text = "Save LLM / STT / talk-back settings"
             setOnClickListener {
                 prefs.llmBaseUrl = url.text.toString()
                 prefs.sttBaseUrl = stt.text.toString()
+                prefs.ttsBaseUrl = tts.text.toString()
                 if (key.text.isNotBlank()) prefs.llmApiKey = key.text.toString()
                 key.setText("")
                 refreshStatus()

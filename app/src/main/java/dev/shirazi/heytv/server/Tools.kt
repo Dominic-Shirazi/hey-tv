@@ -19,12 +19,14 @@ object Tools {
 
     fun list(): JSONArray = JSONArray(listOf(
         tool("play_title", "Search CinemaHQ, open the matching title (year-aware), wait for sources and play the most reliable one. One call does the whole flow.",
-            JSONObject().put("title", str("Official title, e.g. 'Iron Man'")).put("year", int("Release year to disambiguate, e.g. 2008")).put("kind", kind()),
+            JSONObject().put("title", str("Official title, e.g. 'Iron Man'")).put("year", int("Release year to disambiguate, e.g. 2008")).put("kind", kind())
+                .put("season", int("TV: season number")).put("episode", int("TV: episode number (default 1)")),
             listOf("title")),
         tool("command", "Run a free-form spoken command exactly as the voice path would (e.g. 'play iron man', 'it keeps buffering', 'pause').",
             JSONObject().put("text", str("The command text")), listOf("text")),
         tool("next_source", "The current stream is bad (buffering/freezing). Penalise its provider, go back to the sources list and play the next best source.",
             JSONObject().put("reason", str("What the user said was wrong"))),
+        tool("next_episode", "Play the episode after the one last started (rolls over to the next season)."),
         tool("pause", "Pause playback."),
         tool("resume", "Resume playback."),
         tool("search", "Open CinemaHQ search and list the results (index, title, type, rating).",

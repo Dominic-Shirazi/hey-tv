@@ -13,6 +13,7 @@ import android.content.Context
 import android.content.Intent
 import dev.shirazi.heytv.audio.AudioConfig
 import dev.shirazi.heytv.audio.WavCodec
+import dev.shirazi.heytv.voice.Speaker
 import dev.shirazi.heytv.voice.VoiceService
 import dev.shirazi.heytv.voice.WakeTuning
 import dev.shirazi.heytv.voice.WakeWordEngine
@@ -56,9 +57,14 @@ class ControlServer(
             path == "/mcp" && s.method == Method.POST -> mcp(readBody(s))
             path == "/mcp" -> json(Response.Status.METHOD_NOT_ALLOWED, JSONObject().put("error", "POST only (no SSE stream)"))
             path == "/command" && s.method == Method.POST -> {
-                val text = JSONObject(readBody(s)).optString("text")
-                val r = runBlocking { router.handleText(text) }
+                val o = JSONObject(readBody(s))
+                val text = o.optString("text")
+                // Typed/remote commands (the Fold) get talk-back too unless "speak": false.
+                val speaker = if (o.optBoolean("speak", true)) Speaker.get(context) else null
+                val r = runBlocking { router.handleText(text) { ack -> speaker?.say(ack) } }
+                r.speech?.let { sp -> speaker?.say(sp) { if (r.expectReply && o.optBoolean("listen_reply", false)) VoiceService.talk(context) } }
                 json(Response.Status.OK, JSONObject().put("ok", r.ok).put("message", r.message)
+                    .put("speech", r.speech).put("expect_reply", r.expectReply)
                     .put("intent", r.intent?.toJson()))
             }
             path == "/parse" && s.method == Method.POST -> {
@@ -118,6 +124,9 @@ class ControlServer(
                 if (o.has("wake_boost")) prefs.wakeBoost = o.getDouble("wake_boost").toFloat()
                 if (o.has("wake_playback_boost")) prefs.wakePlaybackBoost = o.getDouble("wake_playback_boost").toFloat()
                 if (o.has("duck_percent")) prefs.duckPercent = o.getInt("duck_percent")
+                if (o.has("tts_base_url")) prefs.ttsBaseUrl = o.getString("tts_base_url")
+                if (o.has("tts_profile_id")) prefs.ttsProfileId = o.getString("tts_profile_id")
+                if (o.has("talk_back")) prefs.talkBack = o.getBoolean("talk_back")
                 HeyLog.i("config updated: ${o.keys().asSequence().toList()}")
                 json(Response.Status.OK, JSONObject().put("ok", true))
             }
@@ -136,6 +145,8 @@ class ControlServer(
             .put("wake_threshold", prefs.wakeThreshold.toDouble()).put("wake_playback_boost", prefs.wakePlaybackBoost.toDouble())
             .put("wake_boost", prefs.wakeBoost.toDouble()).put("wake_soft_threshold", prefs.wakeSoftThreshold.toDouble())
             .put("duck_percent", prefs.duckPercent)
+            .put("talk_back", prefs.talkBack).put("tts", prefs.ttsBaseUrl).put("speaking", Speaker.speaking)
+            .put("last_spoken", Speaker.lastSpoken)
             .put("frames", VoiceService.frames).put("playback_flips", VoiceService.playbackFlips).put("peak_vad", VoiceService.takePeakVad().toDouble())
             .put("inject_pending", VoiceService.injectPending()))
     }
@@ -179,6 +190,8 @@ class ControlServer(
                         title = a.getString("title"),
                         year = a.optInt("year").takeIf { it > 0 },
                         kind = router.kindOf(a.optString("kind")),
+                        season = a.optInt("season").takeIf { it > 0 },
+                        episode = a.optInt("episode").takeIf { it > 0 },
                         source = "mcp",
                     )).let { it.ok to it.message }
                     "search" -> router.locked {
@@ -202,6 +215,8 @@ class ControlServer(
                         val row = driver.listSources().firstOrNull { it.key == key } ?: error("no source with key $key")
                         driver.playSource(row); true to "playing ${row.label}"
                     }
+                    "next_episode" -> router.execute(TvIntent(dev.shirazi.heytv.command.Action.NEXT_EPISODE, source = "mcp"))
+                        .let { it.ok to it.message }
                     "next_source" -> router.execute(TvIntent(dev.shirazi.heytv.command.Action.NEXT_SOURCE,
                         reason = a.optString("reason", "mcp"), source = "mcp")).let { it.ok to it.message }
                     "pause" -> router.locked { driver.pause(); true to "paused" }

@@ -54,13 +54,15 @@ class LlmParser(private val prefs: Prefs) {
     companion object {
         private val SYSTEM = """
 You turn spoken TV-remote requests into JSON for a movie/TV streaming app. Reply with ONE JSON object only:
-{"action": "play|pause|resume|next_source|stop|back|unknown", "title": string|null, "year": int|null,
+{"action": "play|pause|resume|next_source|next_episode|stop|back|unknown", "title": string|null, "year": int|null,
  "kind": "movie|tv"|null, "season": int|null, "episode": int|null, "reason": string|null}
 Rules:
 - "next_source" = the stream is bad: buffering, freezing, stuttering, won't load, wrong language, bad quality, "try another link".
 - For play: title = the official title, spelled correctly (fix speech-to-text errors, e.g. "iron men" -> "Iron Man").
 - year: the year the user said; if they didn't say one, the release year of the version they most likely mean.
 - kind: "tv" if they mention a season/episode or it is a series; "movie" if it is a film; else null.
+- "next_episode" = go on to the following episode of the show being watched.
+- A season/episode with no show name ("season two episode three") = play with title null and kind "tv".
 - "pause"/"hold on" = pause; "resume"/"keep going"/"play" with no title = resume.
 Examples:
 "play iron man" -> {"action":"play","title":"Iron Man","year":2008,"kind":"movie","season":null,"episode":null,"reason":null}

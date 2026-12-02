@@ -6,7 +6,7 @@ package dev.shirazi.heytv.command
 import dev.shirazi.heytv.driver.Kind
 import org.json.JSONObject
 
-enum class Action { PLAY, PAUSE, RESUME, NEXT_SOURCE, STOP, BACK, UNKNOWN }
+enum class Action { PLAY, PAUSE, RESUME, NEXT_SOURCE, NEXT_EPISODE, STOP, BACK, UNKNOWN }
 
 data class TvIntent(
     val action: Action,
@@ -60,12 +60,28 @@ object RegexParser {
     private val STOP = Regex("(?i)^(stop|stop (it|playing|playback)|close (it|the movie)|exit)$")
     private val BACK = Regex("(?i)^(go )?back$")
     private val PLAY = Regex("(?i)^(?:play|watch|put on|start)\\s+(?:the )?(?:(movie|film|show|series|tv show)\\s+)?(.+?)(?:\\s+\\(?((?:19|20)\\d{2})\\)?)?(?:\\s+(movie|film|show|series))?$")
-    private val SE = Regex("(?i)\\bseason\\s+(\\d+)\\s*(?:,?\\s*episode\\s+(\\d+))?|\\bs(\\d+)\\s*e(\\d+)\\b")
+    private val SE = Regex("(?i),?\\s*\\bseason\\s+(\\d+)\\s*(?:,?\\s*(?:and\\s+)?episode\\s+(\\d+))?|\\bs(\\d+)\\s*e(\\d+)\\b")
+    private val NEXT_EP = Regex("(?i)^(play |put on |go to |skip to |start )?(the )?next episode( please)?$")
+    // A bare follow-up to "which season and episode?": "season 2 episode 3", "season 2", "S2E3", "episode 4".
+    private val SE_ONLY = Regex("(?i)^(?:play |put on |watch )?(?:season\\s+(\\d+)(?:\\s*,?\\s*(?:and\\s+)?episode\\s+(\\d+))?|s(\\d+)\\s*e(\\d+)|episode\\s+(\\d+))$")
+    private val NUMS = listOf("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+        "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty")
+    private val NUM_WORD = Regex("(?i)\\b(season|episode)\\s+(" + NUMS.joinToString("|") + ")\\b")
 
     /** Returns null when the text needs the LLM (anything that isn't a clear, simple command). */
     fun parse(raw: String): TvIntent? {
         val t = raw.trim().trimEnd('.', '!', '?').replace(Regex("(?i)^(hey tv|ok|okay|please)[,\\s]+"), "").trim()
+            // Whisper sometimes spells numbers out: "season two, episode three".
+            .replace(NUM_WORD) { m -> m.groupValues[1] + " " + (NUMS.indexOf(m.groupValues[2].lowercase()) + 1) }
         if (t.isEmpty()) return null
+        if (NEXT_EP.matches(t)) return TvIntent(Action.NEXT_EPISODE)
+        SE_ONLY.matchEntire(t)?.let { m ->
+            val g = m.groupValues
+            // No title: the router fills in the show that's open / was last played.
+            return TvIntent(Action.PLAY, kind = Kind.TV,
+                season = g[1].ifEmpty { g[3] }.toIntOrNull(),
+                episode = g[2].ifEmpty { g[4] }.ifEmpty { g[5] }.toIntOrNull())
+        }
         if (NEXT.containsMatchIn(t)) return TvIntent(Action.NEXT_SOURCE, reason = t)
         if (PAUSE.containsMatchIn(t)) return TvIntent(Action.PAUSE)
         if (RESUME.matches(t)) return TvIntent(Action.RESUME)
