@@ -536,10 +536,10 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
             val now = SystemClock.elapsedRealtime()
             if (count != lastCount) { lastCount = count; stableSince = now }
             if (!searching && count > 0) break
-            // Don't wait for every slow provider: enough sources and nothing new for 2.5 s.
-            if (now - start > 6000 && count >= 4 && now - stableSince > 2500) break
-            // Slow providers trickle in for 20+ s; a good list is already there by ~10 s.
-            if (now - start > 10_000 && count >= 8) break
+            // Don't wait for every slow provider, but early lists are mostly raw files: wait until
+            // the count has been flat for 3 s (after 8 s), or take what's there at 14 s.
+            if (now - start > 8000 && count >= 8 && now - stableSince > 3000) break
+            if (now - start > 14_000 && count >= 8) break
             delay(400)
         }
         HeyLog.i("sources settled: $lastCount found after ${SystemClock.elapsedRealtime() - start} ms")
@@ -614,13 +614,22 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
             else -> 2.0f
         }
         if (r.format == "HLS") s += 0.5f
-        if (r.format == "MKV") s -= 0.4f
-        if (FOREIGN_RE.containsMatchIn(r.label + " " + r.tags.joinToString(" "))) s -= 2.5f
+        val text = r.label + " " + r.tags.joinToString(" ")
+        if (r.format == "MKV" || (r.format == "?" && MKV_FILE_RE.containsMatchIn(r.label))) s -= 0.4f
+        // Codecs an older phone may not decode in hardware: stutters regardless of network.
+        if (HEAVY_CODEC_RE.containsMatchIn(text)) s -= 1.2f
+        // Big raw release files (often several GB) take longer to start than adaptive streams.
+        SIZE_GB_RE.find(text)?.groupValues?.get(1)?.toFloatOrNull()?.let { if (it >= 3f) s -= 0.5f }
+        if (FOREIGN_RE.containsMatchIn(text)) s -= 2.5f
         s += prefs.providerScore(r.provider) * 0.6f
         return s
     }
 
-    suspend fun playBestSource(exclude: Set<String> = triedKeys, excludeLabels: Set<String> = emptySet()): SourceRow {
+    suspend fun playBestSource(
+        exclude: Set<String> = triedKeys,
+        excludeLabels: Set<String> = emptySet(),
+        attempt: Int = 1,
+    ): SourceRow {
         val rows = listSources()
         if (rows.isEmpty()) throw DriverException("no sources found")
         val candidates = rows.filter { it.key !in exclude && it.label !in excludeLabels }
@@ -629,8 +638,39 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
             .maxBy { (i, r) -> sourceScore(r) - i * 0.01f }   // earlier rows win ties
             .value
         HeyLog.i("picked source ${best.key} ${best.label} ${best.quality}/${best.format} score=%.2f".format(sourceScore(best)))
+        val t0 = SystemClock.elapsedRealtime()
         playSource(best)
-        return best
+        if (waitForPlayer()) {
+            val ms = SystemClock.elapsedRealtime() - t0
+            HeyLog.i("player up after $ms ms")
+            // Learn "starts quickly" per provider (the user cares about buffering, not resolution).
+            if (ms < 8000) prefs.recordProvider(best.provider, 0.25f)
+            return best
+        }
+        // Some sources (raw files, dead links) never open the player: penalise and try the next.
+        prefs.recordProvider(best.provider, -0.5f)
+        if (detectScreen() != Screen.SOURCES) { back(); delay(800) }
+        if (detectScreen() != Screen.SOURCES) throw DriverException("${best.label} didn't start and sources page is gone")
+        if (attempt >= 3) throw DriverException("3 sources failed to start")
+        HeyLog.w("${best.label} didn't start; trying the next source")
+        return playBestSource(exclude + best.key, excludeLabels + best.label, attempt + 1)
+    }
+
+    /**
+     * True once the player is up (ExoPlayer frame present). Some providers resolve slowly behind a
+     * loading screen, so keep waiting (up to [maxMs]) as long as we've left the sources list; give
+     * up early only if we're still on the list after [listMs] (the click did nothing).
+     */
+    suspend fun waitForPlayer(listMs: Long = 8_000, maxMs: Long = 25_000): Boolean {
+        val start = SystemClock.elapsedRealtime()
+        while (true) {
+            val all = nodes()
+            if (isPlayer(all)) return true
+            val elapsed = SystemClock.elapsedRealtime() - start
+            if (elapsed > maxMs) return false
+            if (elapsed > listMs && detectScreen() == Screen.SOURCES) return false
+            delay(300)
+        }
     }
 
     suspend fun playSource(row: SourceRow) {
@@ -742,6 +782,9 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
         private val FOUND_RE = Regex("^(?:(\\d+) found|All \\((\\d+)\\))$")
         private val FOREIGN_RE = Regex("(?i)\\b(hindi|tamil|telugu|malayalam|kannada|bengali|urdu|spanish|español|latino|castellano|french|français|german|deutsch|italian|italiano|portuguese|russian|turkish|arabic|korean|japanese|dub(bed)?)\\b")
         private val QUALITY_RE = Regex("(?i)\\b(4K|2160p|1440p|1080p|720p|480p|360p|CAM|HD|SD)\\b")
+        private val MKV_FILE_RE = Regex("(?i)\\.mkv\\b")
+        private val HEAVY_CODEC_RE = Regex("(?i)\\b(av1|x265|h\\.?265|hevc|10.?bit|hdr10?|dolby.?vision|dv)\\b")
+        private val SIZE_GB_RE = Regex("(?i)\\b(\\d+(?:\\.\\d+)?)\\s*GB\\b")
         private val FORMAT_RE = Regex("(?i)^(HLS|MKV|MP4|DASH|M3U8)$")
     }
 }

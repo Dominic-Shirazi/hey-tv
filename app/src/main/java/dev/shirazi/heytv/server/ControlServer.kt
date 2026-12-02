@@ -3,11 +3,19 @@
 //     -> claude mcp add --transport http heytv http://<phone>:8765/mcp --header "Authorization: Bearer <token>"
 //   * Plain REST for scripts and the Fold remote: POST /command {"text": "..."}, GET /screen,
 //     GET /status, GET /log, POST /config.
+//   * Voice: POST /voice/start | /voice/stop | /voice/talk (capture without the wake word),
+//     POST /voice/inject (16 kHz mono 16-bit WAV body, played through the live wake/VAD/STT path).
 // Every route except GET /health needs "Authorization: Bearer <token>" (token shown in the app).
 
 package dev.shirazi.heytv.server
 
 import android.content.Context
+import android.content.Intent
+import dev.shirazi.heytv.audio.AudioConfig
+import dev.shirazi.heytv.audio.WavCodec
+import dev.shirazi.heytv.voice.VoiceService
+import dev.shirazi.heytv.voice.WakeTuning
+import dev.shirazi.heytv.voice.WakeWordEngine
 import dev.shirazi.heytv.BuildConfig
 import dev.shirazi.heytv.command.CommandRouter
 import dev.shirazi.heytv.command.TvIntent
@@ -57,6 +65,43 @@ class ControlServer(
                 val text = JSONObject(readBody(s)).optString("text")
                 json(Response.Status.OK, runBlocking { router.parse(text) }.toJson())
             }
+            path == "/voice/inject" && s.method == Method.POST -> {
+                val wav = WavCodec.decodePcm16MonoWav(readBytes(s))
+                require(wav.sampleRateHz == AudioConfig.SAMPLE_RATE_HZ) { "need 16 kHz WAV, got ${wav.sampleRateHz}" }
+                if (VoiceService.instance == null) error("voice service is not running")
+                VoiceService.inject(wav.samples)
+                json(Response.Status.OK, JSONObject().put("ok", true).put("ms", wav.samples.size / 16))
+            }
+            path == "/voice/kwstest" && s.method == Method.POST -> {
+                // Debug: run a fresh spotter over the clip (no live loop), playback/idle tuning.
+                val wav = WavCodec.decodePcm16MonoWav(readBytes(s))
+                val playback = s.parameters["playback"]?.firstOrNull() == "1"
+                val eng = WakeWordEngine(context.assets, WakeTuning(prefs.wakeBoost, prefs.wakeThreshold, prefs.wakePlaybackBoost, prefs.wakeSoftThreshold))
+                val hits = JSONArray()
+                try {
+                    var i = 0; var t = 0L
+                    val pcm = wav.samples + ShortArray(8000)
+                    while (i < pcm.size) {
+                        val n = minOf(AudioConfig.CHUNK_SAMPLES, pcm.size - i)
+                        val f = AudioConfig.pcmShortToFloat(pcm.copyOfRange(i, i + n))
+                        eng.process(f, playback, t)?.let { hits.put("${it.keyword}@${t}ms") }
+                        i += n; t += 32
+                    }
+                } finally { eng.release() }
+                json(Response.Status.OK, JSONObject().put("hits", hits))
+            }
+            path == "/voice/lastinject" -> WavCodec.encodePcm16MonoWav(VoiceService.lastInjectPcm()).let {
+                newFixedLengthResponse(Response.Status.OK, "audio/wav", java.io.ByteArrayInputStream(it), it.size.toLong())
+            }
+            path == "/voice/talk" && s.method == Method.POST -> { VoiceService.talk(context); json(Response.Status.OK, JSONObject().put("ok", true)) }
+            path == "/voice/start" && s.method == Method.POST -> {
+                context.startForegroundService(Intent(context, VoiceService::class.java).setAction(VoiceService.ACTION_START))
+                json(Response.Status.OK, JSONObject().put("ok", true))
+            }
+            path == "/voice/stop" && s.method == Method.POST -> {
+                context.stopService(Intent(context, VoiceService::class.java))
+                json(Response.Status.OK, JSONObject().put("ok", true))
+            }
             path == "/screen" -> text(driver.screenSummary())
             path == "/status" -> json(Response.Status.OK, status())
             path == "/log" -> text(HeyLog.tail(200).joinToString("\n"))
@@ -66,6 +111,13 @@ class ControlServer(
                 if (o.has("llm_base_url")) prefs.llmBaseUrl = o.getString("llm_base_url")
                 if (o.has("llm_model")) prefs.llmModel = o.getString("llm_model")
                 if (o.has("profile_name")) prefs.profileName = o.getString("profile_name")
+                if (o.has("stt_base_url")) prefs.sttBaseUrl = o.getString("stt_base_url")
+                if (o.has("stt_api_key")) prefs.sttApiKey = o.getString("stt_api_key")
+                if (o.has("wake_threshold")) prefs.wakeThreshold = o.getDouble("wake_threshold").toFloat()
+                if (o.has("wake_soft_threshold")) prefs.wakeSoftThreshold = o.getDouble("wake_soft_threshold").toFloat()
+                if (o.has("wake_boost")) prefs.wakeBoost = o.getDouble("wake_boost").toFloat()
+                if (o.has("wake_playback_boost")) prefs.wakePlaybackBoost = o.getDouble("wake_playback_boost").toFloat()
+                if (o.has("duck_percent")) prefs.duckPercent = o.getInt("duck_percent")
                 HeyLog.i("config updated: ${o.keys().asSequence().toList()}")
                 json(Response.Status.OK, JSONObject().put("ok", true))
             }
@@ -79,6 +131,13 @@ class ControlServer(
         put("current_source", driver.currentSource?.let { JSONObject().put("label", it.label).put("quality", it.quality).put("format", it.format) })
         put("provider_scores", JSONObject(prefs.providerScores() as Map<*, *>))
         put("llm_configured", prefs.llmApiKey.isNotBlank())
+        put("voice", JSONObject().put("state", VoiceService.state).put("last_heard", VoiceService.lastHeard)
+            .put("last_result", VoiceService.lastResult).put("stt", prefs.sttBaseUrl)
+            .put("wake_threshold", prefs.wakeThreshold.toDouble()).put("wake_playback_boost", prefs.wakePlaybackBoost.toDouble())
+            .put("wake_boost", prefs.wakeBoost.toDouble()).put("wake_soft_threshold", prefs.wakeSoftThreshold.toDouble())
+            .put("duck_percent", prefs.duckPercent)
+            .put("frames", VoiceService.frames).put("playback_flips", VoiceService.playbackFlips).put("peak_vad", VoiceService.takePeakVad().toDouble())
+            .put("inject_pending", VoiceService.injectPending()))
     }
 
     // ------------------------------------------------------------------ MCP
@@ -165,6 +224,18 @@ class ControlServer(
         JSONObject().put("jsonrpc", "2.0").put("id", id).put("error", JSONObject().put("code", code).put("message", msg)))
 
     // ------------------------------------------------------------------ helpers
+
+    private fun readBytes(s: IHTTPSession): ByteArray {
+        val len = s.headers["content-length"]?.toIntOrNull() ?: 0
+        val buf = ByteArray(len.coerceAtLeast(0))
+        var read = 0
+        while (read < len) {
+            val n = s.inputStream.read(buf, read, len - read)
+            if (n < 0) break
+            read += n
+        }
+        return buf.copyOf(read)
+    }
 
     /** Reads the body as UTF-8 (NanoHTTPD's parseBody defaults to ISO-8859-1). */
     private fun readBody(s: IHTTPSession): String {

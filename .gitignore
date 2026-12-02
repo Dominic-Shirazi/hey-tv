@@ -6,3 +6,9 @@ local.properties
 *.iml
 captures/
 .kotlin/
+libs/
+app/libs/
+app/src/main/assets/sherpa/kws/*.onnx
+app/src/main/assets/sherpa/kws/tokens.txt
+app/src/main/assets/sherpa/kws/SOURCE
+app/src/main/assets/sherpa/vad/

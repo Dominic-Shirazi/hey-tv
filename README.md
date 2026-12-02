@@ -25,3 +25,39 @@ Token: shown in the app, or `adb shell run-as dev.shirazi.heytv cat shared_prefs
 - Request content-change events or the node cache goes stale.
 - No MediaSession: pause/play = reveal overlay with a tap, then press "Pause"/"Play".
 - Launch interstitials: notification prompt, cloud backup, profile picker, update nag (always "Later"), EarnFM notice, interface chooser.
+
+## Voice (M2)
+
+`VoiceService` (foreground service, microphone type, ongoing notification with **Talk** / **Stop**)
+listens continuously: 32 ms frames -> Silero VAD + sherpa-onnx open-vocabulary KWS (same 2.0.3 AAR
+and GigaSpeech 3.3M model as GymCoach; `gradlew` downloads and SHA-256 checks them).
+
+Wake word, two tiers (tuned 2026-12-01 against 18 TTS clips + 7 look-alike sentences):
+
+| tier | keywords (BPE) | when it fires |
+|---|---|---|
+| strict | `▁HE Y ▁T V`, `▁HE ▁T V`, `▁HA Y ▁T V` (boost 1.0, #0.20, +0.12 during playback) | wakes immediately: duck media volume, beep |
+| soft | `▁T V` (#0.15, +0.12 during playback) | sends the last 1.8 s to Whisper; wakes only if it reads "hey TV" (or ends in "ITV"/"ATV") |
+
+The "hey" half is what the model misses; "TV" alone fires on almost everything, so the soft tier
+is Whisper-verified (~0.5 s, no beep until accepted). Rejected: "A TV" (false-wakes on "turn the TV
+down"). Emulator results: 14/15 wake clips idle, 13/15 during playback, 0 false wakes; verification
+rejected every look-alike sentence.
+
+After the wake the GymCoach end-of-speech detector captures the command (one breath "hey tv play
+iron man" keeps the words), Whisper Unchained transcribes it (plain `/v1/audio/transcriptions`, raw,
+not logged), and the text goes through the same `CommandRouter` as MCP/REST.
+
+Endpoints: `POST /voice/start|stop|talk`, `POST /voice/inject` (16 kHz mono WAV through the live
+path; emulator testing), `POST /voice/kwstest?playback=0|1` (fresh spotter over a WAV),
+`GET /voice/lastinject`. Tuning via `POST /config`: `wake_threshold`, `wake_boost`,
+`wake_playback_boost`, `wake_soft_threshold`, `duck_percent`, `stt_base_url`, `stt_api_key`.
+
+The mic keeps working with the app in the background because the accessibility service is
+enabled (checked: AudioRecord not silenced while CinemaHQ plays). Start listening once from the app
+(Android 14+ won't start a mic service from the background).
+
+Source picking also learned: raw files with AV1/HEVC/10-bit/HDR are penalised (an older phone can't
+decode them in hardware; an AV1 MKV never started on the emulator); every pick is confirmed by
+waiting for the player (up to 25 s while loading) and falls through to the next source if it never
+opens; providers that start in < 8 s get +0.25.

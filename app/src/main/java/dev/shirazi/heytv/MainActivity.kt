@@ -3,7 +3,10 @@
 
 package dev.shirazi.heytv
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.Build
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -19,6 +22,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import dev.shirazi.heytv.driver.CinemaAccessibilityService
 import dev.shirazi.heytv.util.HeyLog
+import dev.shirazi.heytv.voice.VoiceService
 import dev.shirazi.heytv.util.Prefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +51,15 @@ class MainActivity : Activity() {
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         })
 
+        col.addView(Button(this).apply {
+            text = "Start listening (\"hey tv\")"
+            setOnClickListener { startVoice() }
+        })
+        col.addView(Button(this).apply {
+            text = "Stop listening"
+            setOnClickListener { stopService(Intent(this@MainActivity, VoiceService::class.java)); refreshStatus() }
+        })
+
         val cmd = EditText(this).apply { hint = "Command, e.g. play iron man"; setSingleLine() }
         col.addView(cmd)
         col.addView(Button(this).apply {
@@ -68,12 +81,15 @@ class MainActivity : Activity() {
             setSingleLine()
         }
         val url = EditText(this).apply { setText(prefs.llmBaseUrl); setSingleLine() }
+        val stt = EditText(this).apply { setText(prefs.sttBaseUrl); setSingleLine(); hint = "Whisper Unchained base URL" }
         col.addView(url)
         col.addView(key)
+        col.addView(stt)
         col.addView(Button(this).apply {
-            text = "Save LLM settings"
+            text = "Save LLM / STT settings"
             setOnClickListener {
                 prefs.llmBaseUrl = url.text.toString()
+                prefs.sttBaseUrl = stt.text.toString()
                 if (key.text.isNotBlank()) prefs.llmApiKey = key.text.toString()
                 key.setText("")
                 refreshStatus()
@@ -104,8 +120,26 @@ class MainActivity : Activity() {
             append("Accessibility driver: ").append(if (on) "ON" else "OFF — enable 'Hey TV' in accessibility settings").append('\n')
             append("Control server: http://").append(ipv4() ?: "<ip>").append(':').append(prefs.serverPort).append("/mcp\n")
             append("Token: ").append(prefs.serverToken).append('\n')
+            append("Voice: ").append(VoiceService.state).append(" | STT ").append(prefs.sttBaseUrl).append('\n')
+            if (VoiceService.lastHeard.isNotBlank()) append("Last heard: \"").append(VoiceService.lastHeard).append("\"\n")
             append("LLM: ").append(prefs.llmBaseUrl).append(if (prefs.llmApiKey.isBlank()) " (no key — regex parser only)" else " (key set)")
         }
+    }
+
+    private fun startVoice() {
+        val need = buildList {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (need.isNotEmpty()) { requestPermissions(need.toTypedArray(), REQ_MIC); return }
+        startForegroundService(Intent(this, VoiceService::class.java).setAction(VoiceService.ACTION_START))
+        refreshStatus()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_MIC && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startVoice()
     }
 
     private fun refreshLog() { log.text = HeyLog.tail(60).reversed().joinToString("\n") }
@@ -115,4 +149,6 @@ class MainActivity : Activity() {
         val lp: LinkProperties = cm.getLinkProperties(cm.activeNetwork) ?: return null
         return lp.linkAddresses.map { it.address }.firstOrNull { it is Inet4Address }?.hostAddress
     }
+
+    companion object { private const val REQ_MIC = 11 }
 }

@@ -42,6 +42,39 @@ class Prefs(context: Context) {
             return tok
         }
 
+    // ---- voice (M2) ----
+
+    /** Whisper Unchained OpenAI-compatible base (Head-PC). Emulator: http://10.0.2.2:5000/v1 */
+    var sttBaseUrl: String
+        get() = sp.getString("stt_base_url", "http://192.168.0.2:5000/v1")!!
+        set(v) = sp.edit().putString("stt_base_url", v.trim().trimEnd('/')).apply()
+
+    var sttApiKey: String
+        get() = sp.getString("stt_api_key", "")!!
+        set(v) = sp.edit().putString("stt_api_key", v.trim()).apply()
+
+    var wakeBoost: Float
+        get() = sp.getFloat("wake_boost", 1.0f)
+        set(v) = sp.edit().putFloat("wake_boost", v).apply()
+
+    var wakeThreshold: Float
+        get() = sp.getFloat("wake_threshold", 0.20f)
+        set(v) = sp.edit().putFloat("wake_threshold", v).apply()
+
+    var wakePlaybackBoost: Float
+        get() = sp.getFloat("wake_playback_boost", 0.12f)
+        set(v) = sp.edit().putFloat("wake_playback_boost", v).apply()
+
+    /** Soft "TV"-only trigger threshold (Whisper-verified); 0 disables. */
+    var wakeSoftThreshold: Float
+        get() = sp.getFloat("wake_soft_threshold", 0.15f)
+        set(v) = sp.edit().putFloat("wake_soft_threshold", v).apply()
+
+    /** Media volume (percent of max) while listening after a wake; 0 = don't duck. */
+    var duckPercent: Int
+        get() = sp.getInt("duck_percent", 15)
+        set(v) = sp.edit().putInt("duck_percent", v.coerceIn(0, 100)).apply()
+
     /** "provider|label" of the source last started, so next_source survives a service restart. */
     var lastSource: String
         get() = sp.getString("last_source", "")!!
