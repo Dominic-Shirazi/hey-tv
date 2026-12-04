@@ -108,7 +108,7 @@ class ControlServer(
                 val intent = o.optJSONObject("intent")?.let { TvIntent.fromJson(it, "remote") }
                     ?: runBlocking { router.prepare(o.optString("text")) }
                 json(Response.Status.OK, intent.toJson().put("intent", intent.toJson())
-                    .put("ack", router.acknowledgement(intent) ?: JSONObject.NULL))
+                    .put("ack", runBlocking { router.ack(intent) } ?: JSONObject.NULL))
             }
             path == "/voice/inject" && s.method == Method.POST -> {
                 val wav = WavCodec.decodePcm16MonoWav(readBytes(s))

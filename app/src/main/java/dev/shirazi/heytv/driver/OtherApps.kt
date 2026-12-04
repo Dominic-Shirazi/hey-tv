@@ -1,0 +1,234 @@
+// Drivers for the other apps on the family's Shields:
+//   * Al Jazeera English (net.aljazeera.english): the home screen has a "Watch Now" button for
+//     the live channel (a short ad may play first).
+//   * SportzX (com.sportzx.live): Live Events tab -> "Live now / Today's / All" chips -> game
+//     cards ("NBA | PORTLAND TRAIL BLAZERS VS UTAH JAZZ", teamA/teamB) -> a "Multiple Streams
+//     Available" list -> the player. Streams are ranked like CinemaHQ providers: one that starts
+//     quickly scores up, one that fails or buffers scores down ("sx:<stream title>").
+// SportzX is a classic View app with resource ids; Al Jazeera too.
+
+package dev.shirazi.heytv.driver
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.Intent
+import android.graphics.Path
+import android.view.accessibility.AccessibilityNodeInfo
+import dev.shirazi.heytv.sports.Game
+import dev.shirazi.heytv.util.HeyLog
+import dev.shirazi.heytv.util.Prefs
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.util.Locale
+import kotlin.coroutines.resume
+
+class OtherApps(private val svc: AccessibilityService, private val prefs: Prefs) {
+
+    // What's on, for "new source" / pause.
+    private var lastGame: Game? = null
+    private var lastCardText: String? = null
+    private val triedStreams = linkedSetOf<String>()
+    var currentStream: String? = null
+        private set
+
+    fun foreground(): String? = svc.rootInActiveWindow?.packageName?.toString()
+    fun isSportzX() = foreground() == SPORTZX
+    fun isAlJazeera() = foreground() == ALJAZEERA
+
+    /**
+     * SportzX's player drops into picture-in-picture when another app opens, so the old game keeps
+     * playing in a corner. Leave its player first (Back) whenever we switch to something else.
+     */
+    suspend fun leaveSportzPlayer() {
+        repeat(2) {
+            if (foreground() != SPORTZX || !isPlayer(nodes())) return
+            HeyLog.i("leaving the SportzX player")
+            svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+            delay(900)
+        }
+    }
+
+    // ------------------------------------------------------------------ Al Jazeera
+
+    suspend fun alJazeeraLive(): String {
+        if (!installed(ALJAZEERA)) throw DriverException("Al Jazeera isn't installed on this TV")
+        leaveSportzPlayer()
+        launch(ALJAZEERA)
+        val end = System.currentTimeMillis() + 15_000
+        while (System.currentTimeMillis() < end) {
+            val all = nodes()
+            all.firstOrNull { it.desc.equals("Watch Now", true) || it.txt.equals("Watch Now", true) }?.let {
+                click(it, "Al Jazeera Watch Now"); return "Al Jazeera live"
+            }
+            delay(500)
+        }
+        // Already in the full-screen player (the app resumes where it was): fine.
+        if (foreground() == ALJAZEERA) return "Al Jazeera (already playing)"
+        throw DriverException("Al Jazeera didn't show its Watch Now button")
+    }
+
+    // ------------------------------------------------------------------ SportzX
+
+    /** Finds [game] in SportzX's Live Events and starts the best stream. */
+    suspend fun playGame(game: Game): String {
+        if (!installed(SPORTZX)) throw DriverException("SportzX isn't installed on this TV")
+        lastGame = game
+        triedStreams.clear()
+        leaveSportzPlayer()
+        openEvents()
+        val card = findCard(game) ?: throw DriverException("SportzX doesn't list ${game.team.displayName} vs ${game.opponent}")
+        lastCardText = card.second
+        return openCardAndPlay(card.first, card.second)
+    }
+
+    /** "It keeps buffering" while on SportzX: mark this stream down and try the next one. */
+    suspend fun nextStream(): String {
+        val g = lastGame ?: throw DriverException("I don't know which game is on")
+        currentStream?.let { prefs.recordProvider("sx:$it", -1f) }
+        // Player -> back to the events list (the stream list is a dialog over it).
+        repeat(3) { if (nodes().none { it.idIs("streamsRecycler") || it.idIs("recycler_view_events") }) { svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK); delay(900) } }
+        nodes().firstOrNull { it.idIs("streamsRecycler") }?.let { return pickStream() }
+        openEvents()
+        val card = findCard(g) ?: throw DriverException("the game isn't listed any more")
+        return openCardAndPlay(card.first, card.second)
+    }
+
+    private suspend fun openEvents() {
+        launch(SPORTZX)
+        // Splash (~6 s cold) -> main: wait for the top bar. A launch can be dropped (seen right
+        // after HeyTV restarted, with another app in front): if SportzX isn't in front, ask again.
+        if (waitFor(12_000) { it.any { n -> n.idIs("events_btn") } } == null) {
+            if (foreground() != SPORTZX) { HeyLog.w("SportzX didn't come up; launching again"); launch(SPORTZX, force = true) }
+            waitFor(15_000) { it.any { n -> n.idIs("events_btn") } } ?: throw DriverException("SportzX didn't open")
+        }
+        nodes().firstOrNull { it.idIs("events_btn") }?.let { click(it, "SportzX Live Events") }
+        waitFor(8_000) { it.any { n -> n.idIs("cardRoot") || n.idIs("chip_group") } }
+    }
+
+    /** Looks under Live now, then Today's, then All; scrolls each list. Returns (card, its text). */
+    private suspend fun findCard(game: Game): Pair<AccessibilityNodeInfo, String>? {
+        val mine = keyWords(game.team.displayName, game.team.location, game.team.nickname, game.team.abbrev)
+        val theirs = keyWords(game.opponent, game.opponentShort)
+        for (chip in listOf("Live now", "Today", "All")) {
+            nodes().firstOrNull { it.cls == "RadioButton" && it.txt.startsWith(chip, true) }?.let { click(it, "chip ${it.txt}"); delay(1200) }
+            repeat(6) {
+                val cards = nodes().filter { it.idIs("cardRoot") }.map { c ->
+                    c to c.flatten().filter { n -> n.idIs("txt_top") || n.idIs("teamA") || n.idIs("teamB") }.joinToString(" ") { n -> n.txt }
+                }
+                cards.map { (c, text) -> Triple(c, text, score(text, mine, theirs)) }
+                    .filter { it.third >= 2 }.maxByOrNull { it.third }
+                    ?.let { HeyLog.i("sportzx: matched \"${it.second}\" under $chip"); return it.first to it.second }
+                val grid = nodes().firstOrNull { it.idIs("recycler_view_events") } ?: return@repeat
+                if (!grid.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) return@repeat
+                delay(700)
+            }
+        }
+        return null
+    }
+
+    private suspend fun openCardAndPlay(card: AccessibilityNodeInfo, text: String): String {
+        click(card, "game $text")
+        // Several streams -> a chooser dialog; a single stream may go straight to the player.
+        waitFor(8_000) { all -> all.any { it.idIs("streamsRecycler") } || isPlayer(all) }
+        return if (nodes().any { it.idIs("streamsRecycler") }) pickStream() else "playing $text"
+    }
+
+    private suspend fun pickStream(): String {
+        val rows = nodes().filter { it.isClickable && it.flatten().any { n -> n.idIs("streamTitle") } }
+            .map { r -> r to r.flatten().first { n -> n.idIs("streamTitle") }.txt.trim() }
+        if (rows.isEmpty()) throw DriverException("SportzX shows no streams for this game")
+        // Listed order is SportzX's own preference; learned scores (fast starts, complaints) reorder it.
+        val ranked = rows.withIndex().sortedByDescending { (i, r) -> prefs.providerScore("sx:${r.second}") - i * 0.1f + if (r.second.contains("LOW", true)) -0.5f else 0f }
+            .map { it.value }.filter { it.second !in triedStreams }
+        val (row, title) = ranked.firstOrNull() ?: throw DriverException("all ${rows.size} streams were tried")
+        triedStreams += title
+        currentStream = title
+        val t0 = System.currentTimeMillis()
+        click(row, "stream $title")
+        val up = waitFor(20_000) { isPlayer(it) } != null
+        val ms = System.currentTimeMillis() - t0
+        if (up) {
+            if (ms < 8000) prefs.recordProvider("sx:$title", 0.25f)
+            HeyLog.i("sportzx: $title up after $ms ms")
+            return "playing ${lastCardText ?: "the game"} ($title)"
+        }
+        prefs.recordProvider("sx:$title", -0.5f)
+        throw DriverException("stream $title didn't start")
+    }
+
+    private fun isPlayer(all: List<AccessibilityNodeInfo>) =
+        all.any { n -> n.viewIdResourceName?.let { it.contains("exo_") || it.contains("player", true) || it.contains("video", true) } == true } &&
+            all.none { it.idIs("streamsRecycler") || it.idIs("recycler_view_events") }
+
+    private fun score(text: String, mine: Set<String>, theirs: Set<String>): Int {
+        val words = keyWords(text)
+        return (if (mine.any { it in words }) 2 else 0) + (if (theirs.any { it in words }) 1 else 0)
+    }
+
+    /** Distinctive lower-case words ("oregon", "ducks", "ore"), minus filler. */
+    private fun keyWords(vararg s: String): Set<String> = s.flatMap { it.lowercase(Locale.US).split(Regex("[^a-z0-9]+")) }
+        .filter { it.length >= 3 && it !in FILLER }.toSet()
+
+    // ------------------------------------------------------------------ player controls
+
+    /** Pause/play in Al Jazeera or SportzX's player: show the controls, press the button. */
+    suspend fun pressPlayPause(wantPause: Boolean): Boolean {
+        val want = if (wantPause) "Pause" else "Play"
+        fun find() = nodes().firstOrNull { it.desc.equals(want, true) || it.idIs("exo_${want.lowercase()}") }
+        find()?.let { return click(it, "player $want") }
+        val r = svc.rootInActiveWindow?.rect ?: return false
+        tap(r.exactCenterX(), r.exactCenterY()); delay(700)
+        find()?.let { return click(it, "player $want") }
+        return false
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private fun installed(pkg: String) = runCatching { svc.packageManager.getPackageInfo(pkg, 0); true }.getOrDefault(false)
+
+    private suspend fun launch(pkg: String, force: Boolean = false) {
+        if (!force && foreground() == pkg) return
+        val pm = svc.packageManager
+        val i = pm.getLeanbackLaunchIntentForPackage(pkg) ?: pm.getLaunchIntentForPackage(pkg) ?: throw DriverException("can't open $pkg")
+        svc.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        HeyLog.i("launched $pkg")
+        delay(1500)
+    }
+
+    private fun nodes(): List<AccessibilityNodeInfo> = svc.rootInActiveWindow?.flatten().orEmpty()
+
+    private suspend fun waitFor(ms: Long, ok: (List<AccessibilityNodeInfo>) -> Boolean): List<AccessibilityNodeInfo>? {
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            val all = nodes()
+            if (ok(all)) return all
+            delay(400)
+        }
+        return null
+    }
+
+    private fun AccessibilityNodeInfo.idIs(id: String) = viewIdResourceName?.endsWith(":id/$id") == true
+
+    private suspend fun click(n: AccessibilityNodeInfo, why: String): Boolean {
+        val target = n.clickableAncestor() ?: n
+        if (target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { HeyLog.i("click '$why'"); return true }
+        val r = target.rect
+        HeyLog.i("click '$why' via tap")
+        return tap(r.exactCenterX(), r.exactCenterY())
+    }
+
+    private suspend fun tap(x: Float, y: Float): Boolean = suspendCancellableCoroutine { cont ->
+        val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, 0, 60)).build()
+        val ok = svc.dispatchGesture(g, object : AccessibilityService.GestureResultCallback() {
+            override fun onCompleted(d: GestureDescription?) { if (cont.isActive) cont.resume(true) }
+            override fun onCancelled(d: GestureDescription?) { if (cont.isActive) cont.resume(false) }
+        }, null)
+        if (!ok && cont.isActive) cont.resume(false)
+    }
+
+    companion object {
+        const val ALJAZEERA = "net.aljazeera.english"
+        const val SPORTZX = "com.sportzx.live"
+        private val FILLER = setOf("the", "vs", "and", "fc", "state", "university", "college", "nba", "nfl", "nhl", "mlb", "ncaa", "ncaaf", "ncaab", "live")
+    }
+}

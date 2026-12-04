@@ -11,6 +11,9 @@ import dev.shirazi.heytv.driver.DriverException
 import dev.shirazi.heytv.driver.Kind
 import dev.shirazi.heytv.driver.NeedEpisodeException
 import dev.shirazi.heytv.driver.NoSuchEpisodeException
+import dev.shirazi.heytv.driver.OtherApps
+import dev.shirazi.heytv.sports.Schedule
+import dev.shirazi.heytv.sports.Verdict
 import dev.shirazi.heytv.util.HeyLog
 import dev.shirazi.heytv.util.Prefs
 import kotlinx.coroutines.Dispatchers
@@ -28,9 +31,24 @@ data class CommandResult(
     val expectReply: Boolean = false,
 )
 
-class CommandRouter(val driver: CinemaDriver, private val prefs: Prefs) : CommandSink {
+class CommandRouter(
+    val driver: CinemaDriver,
+    private val prefs: Prefs,
+    /** Al Jazeera / SportzX (null in tests). */
+    val apps: OtherApps? = null,
+    cacheDir: java.io.File? = null,
+) : CommandSink {
     private val llm = LlmParser(prefs)
     private val lock = Mutex()
+    private val schedule = Schedule(cacheDir ?: java.io.File(System.getProperty("java.io.tmpdir") ?: "/tmp"),
+        runCatching { java.time.ZoneId.of(prefs.homeZone) }.getOrDefault(java.time.ZoneId.systemDefault()), prefs.favoriteTeams)
+    // The schedule answer from the acknowledgement step, reused by execute (same team, < 2 min old).
+    private var lastVerdict: Triple<String, Long, Verdict>? = null
+
+    private fun verdict(team: String): Verdict {
+        lastVerdict?.let { (t, at, v) -> if (t.equals(team, true) && System.currentTimeMillis() - at < 120_000) return v }
+        return schedule.check(team).also { lastVerdict = Triple(team, System.currentTimeMillis(), it) }
+    }
 
     suspend fun parse(text: String): TvIntent {
         RegexParser.parse(text)?.let { return it }
@@ -45,8 +63,19 @@ class CommandRouter(val driver: CinemaDriver, private val prefs: Prefs) : Comman
         HeyLog.i("command: \"$text\"")
         val intent = prepare(text)
         HeyLog.i("intent: ${intent.toJson()}")
-        acknowledgement(intent)?.let { a -> ack?.invoke(a) }
+        ack(intent)?.let { a -> ack?.invoke(a) }
         return execute(intent)
+    }
+
+    /**
+     * What to say while the command runs. For a game this already checks the schedule (a second
+     * or so): "The Ducks are playing USC right now. Putting it on." — or nothing, when the answer
+     * is that there's no game (execute says that instead).
+     */
+    suspend fun ack(i: TvIntent): String? = when (i.action) {
+        Action.GAME -> i.title?.let { t -> withContext(Dispatchers.IO) { runCatching { verdict(t) }.getOrNull() } }
+            ?.let { v -> if (v is Verdict.On) schedule.say(v) else null }
+        else -> acknowledgement(i)
     }
 
     /** "season 2 episode 3" with no title means the show that's open or was last played. */
@@ -64,6 +93,7 @@ class CommandRouter(val driver: CinemaDriver, private val prefs: Prefs) : Comman
         }
         Action.NEXT_SOURCE -> "Okay, trying another source."
         Action.NEXT_EPISODE -> "Next episode."
+        Action.CHANNEL -> "Putting on ${i.title ?: "the channel"}."
         else -> null
     }
 
@@ -87,6 +117,9 @@ class CommandRouter(val driver: CinemaDriver, private val prefs: Prefs) : Comman
         Action.PLAY -> "Sorry, I couldn't get ${i.title ?: "that"} to play."
         Action.NEXT_SOURCE -> "Sorry, I couldn't find a better source."
         Action.NEXT_EPISODE -> "Sorry, I couldn't start the next episode."
+        Action.CHANNEL -> "Sorry, I couldn't put on ${i.title ?: "that channel"}."
+        Action.GAME -> "Sorry, I couldn't find a stream for the ${i.title ?: ""} game."
+        Action.SCHEDULE -> "Sorry, I couldn't get the schedule."
         Action.PAUSE, Action.RESUME -> "Nothing is playing."
         else -> "Sorry, that didn't work."
     }
@@ -96,13 +129,49 @@ class CommandRouter(val driver: CinemaDriver, private val prefs: Prefs) : Comman
             Action.PLAY -> {
                 val title = intent.title ?: return@locked CommandResult(false, "play needs a title", intent,
                     speech = "Which show?")
+                apps?.leaveSportzPlayer()
                 CommandResult(true, driver.play(title, intent.year, intent.kind, intent.season, intent.episode), intent)
             }
-            Action.PAUSE -> { driver.pause(); CommandResult(true, "Paused", intent) }
-            Action.RESUME -> { driver.resume(); CommandResult(true, "Resumed", intent) }
-            Action.NEXT_SOURCE -> {
+            Action.PAUSE -> {
+                if (apps?.foreground() in OTHER_APPS) { if (!apps!!.pressPlayPause(true)) throw DriverException("no pause button") }
+                else driver.pause()
+                CommandResult(true, "Paused", intent)
+            }
+            Action.RESUME -> {
+                if (apps?.foreground() in OTHER_APPS) { if (!apps!!.pressPlayPause(false)) throw DriverException("no play button") }
+                else driver.resume()
+                CommandResult(true, "Resumed", intent)
+            }
+            Action.NEXT_SOURCE -> if (apps?.isSportzX() == true) {
+                CommandResult(true, apps.nextStream(), intent)
+            } else {
                 val s = driver.nextSource(intent.reason ?: "user asked")
                 CommandResult(true, "Switched to ${s.label} ${s.quality}/${s.format}", intent)
+            }
+            Action.CHANNEL -> {
+                val a = apps ?: throw DriverException("no app driver")
+                if (intent.title?.contains(Regex("(?i)jaz")) != true) {
+                    val say = "I only know Al Jazeera so far."
+                    return@locked CommandResult(false, say, intent, speech = say)
+                }
+                CommandResult(true, a.alJazeeraLive(), intent)
+            }
+            Action.GAME, Action.SCHEDULE -> {
+                val team = intent.title ?: return@locked CommandResult(false, "which team?", intent, speech = "Which team?", expectReply = true)
+                val v = withContext(Dispatchers.IO) { verdict(team) }
+                lastVerdict = null
+                val say = schedule.say(v)
+                when {
+                    v is Verdict.On && intent.action == Action.GAME -> {
+                        val a = apps ?: throw DriverException("no app driver")
+                        CommandResult(true, a.playGame(v.game), intent)
+                    }
+                    v is Verdict.On -> {
+                        val now = say.substringBefore(" Putting it on.").removeSuffix(".") + ". Say \"put the game on\" to watch it."
+                        CommandResult(true, now, intent, speech = now)
+                    }
+                    else -> CommandResult(v !is Verdict.NoTeam, say, intent, speech = say)
+                }
             }
             Action.NEXT_EPISODE -> CommandResult(true, driver.nextEpisode(), intent)
             Action.STOP -> { driver.back(); CommandResult(true, "Stopped", intent) }
@@ -125,7 +194,10 @@ class CommandRouter(val driver: CinemaDriver, private val prefs: Prefs) : Comman
 
     companion object {
         /** Fixed phrases worth caching on the phone at startup. */
+        private val OTHER_APPS = setOf(OtherApps.ALJAZEERA, OtherApps.SPORTZX)
+
         val COMMON_PHRASES = listOf(
+            "Putting on Al Jazeera.",
             "Okay, trying another source.", "Next episode.", "Sorry, I didn't catch that.",
             "Sorry, I couldn't find a better source.", "Nothing is playing.", "Sorry, that didn't work.",
             "Sorry, I couldn't start the next episode.",

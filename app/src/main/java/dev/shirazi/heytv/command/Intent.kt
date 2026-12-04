@@ -6,7 +6,16 @@ package dev.shirazi.heytv.command
 import dev.shirazi.heytv.driver.Kind
 import org.json.JSONObject
 
-enum class Action { PLAY, PAUSE, RESUME, NEXT_SOURCE, NEXT_EPISODE, STOP, BACK, UNKNOWN }
+enum class Action {
+    PLAY, PAUSE, RESUME, NEXT_SOURCE, NEXT_EPISODE, STOP, BACK,
+    /** A live channel app (title = channel, e.g. "Al Jazeera"). */
+    CHANNEL,
+    /** Put a team's game on (title = team as said). Checks the schedule first. */
+    GAME,
+    /** Only asks when a team plays (title = team). */
+    SCHEDULE,
+    UNKNOWN,
+}
 
 data class TvIntent(
     val action: Action,
@@ -64,6 +73,12 @@ object RegexParser {
     private val NEXT_EP = Regex("(?i)^(play |put on |go to |skip to |start )?(the )?next episode( please)?$")
     // A bare follow-up to "which season and episode?": "season 2 episode 3", "season 2", "S2E3", "episode 4".
     private val SE_ONLY = Regex("(?i)^(?:play |put on |watch )?(?:season\\s+(\\d+)(?:\\s*,?\\s*(?:and\\s+)?episode\\s+(\\d+))?|s(\\d+)\\s*e(\\d+)|episode\\s+(\\d+))$")
+    // "al jazeera", "put on aljazeera", "play al jazira live" (Whisper spells it several ways).
+    private val CHANNEL_AJ = Regex("(?i)^(?:(?:put|turn|switch) (?:on|to) |play |watch |go to |open )?(?:the )?al[\\s-]?ja[sz]ee?i?ra(?: english)?(?: live| news| channel)?$")
+    // "put on the ducks game", "the blazers game", "is the ducks game on", "find the seahawks match"
+    private val GAME = Regex("(?i)^(?:(?:can you )?(?:put|turn)(?: on)? |play |watch |find |show me |is |where'?s |get )?(?:the )?(.+?) (?:game|match)(?: on| today| tonight)?$")
+    // "when do the ducks play", "when's the ducks game", "what time do the blazers play"
+    private val WHEN = Regex("(?i)^(?:when|what time)(?:'s| is| does| do| are)? (?:the )?(.+?)(?: game)?(?: play(?:ing)?)?(?: next| today| tonight)?$")
     private val NUMS = listOf("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
         "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty")
     private val NUM_WORD = Regex("(?i)\\b(season|episode)\\s+(" + NUMS.joinToString("|") + ")\\b")
@@ -75,6 +90,9 @@ object RegexParser {
             .replace(NUM_WORD) { m -> m.groupValues[1] + " " + (NUMS.indexOf(m.groupValues[2].lowercase()) + 1) }
         if (t.isEmpty()) return null
         if (NEXT_EP.matches(t)) return TvIntent(Action.NEXT_EPISODE)
+        if (CHANNEL_AJ.matches(t)) return TvIntent(Action.CHANNEL, title = "Al Jazeera")
+        if (t.startsWith("when", true) || t.startsWith("what time", true)) WHEN.matchEntire(t)?.let { return TvIntent(Action.SCHEDULE, title = it.groupValues[1].trim()) }
+        GAME.matchEntire(t)?.let { m -> m.groupValues[1].trim().takeIf { it.isNotBlank() && !it.contains(Regex("(?i)\\b(next|another|new)\\b")) }?.let { return TvIntent(Action.GAME, title = it) } }
         SE_ONLY.matchEntire(t)?.let { m ->
             val g = m.groupValues
             // No title: the router fills in the show that's open / was last played.

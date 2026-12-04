@@ -27,6 +27,8 @@
 
     <queries>
         <package android:name="com.app.mlounge" />
+        <package android:name="net.aljazeera.english" />
+        <package android:name="com.sportzx.live" />
     </queries>
 
     <application

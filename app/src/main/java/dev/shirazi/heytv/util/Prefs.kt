@@ -142,6 +142,18 @@ class Prefs(context: Context) {
         get() = sp.getString("last_source", "")!!
         set(v) = sp.edit().putString("last_source", v).apply()
 
+    // ---- sports ----
+
+    /** Teams that win a tie ("the ducks" = Oregon, not Anaheim). Comma-separated display names. */
+    var favoriteTeams: List<String>
+        get() = sp.getString("favorite_teams", "Oregon Ducks")!!.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        set(v) = sp.edit().putString("favorite_teams", v.joinToString(",")).apply()
+
+    /** "Today" and game times are in this zone. */
+    var homeZone: String
+        get() = sp.getString("home_zone", "America/Los_Angeles")!!
+        set(v) = sp.edit().putString("home_zone", v.trim()).apply()
+
     // ---- provider reliability (name without quality suffix, e.g. "HdHub") ----
 
     fun providerScore(provider: String): Float = sp.getFloat("prov_$provider", 0f)
