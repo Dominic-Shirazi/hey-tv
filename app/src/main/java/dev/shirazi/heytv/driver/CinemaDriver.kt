@@ -78,14 +78,19 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
     private fun appRoot(): AccessibilityNodeInfo? {
         // CinemaHQ can own several windows at once (e.g. the text-cursor handle popup while
         // typing), so take its largest application window, not the first one listed.
-        val best = runCatching { svc.windows }.getOrNull()
-            ?.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
-            ?.mapNotNull { w -> runCatching { w.root }.getOrNull()?.takeIf { it.packageName?.toString() == CINEMA_PKG } }
-            ?.maxByOrNull { it.rect.width().toLong() * it.rect.height() }
+        val best = dev.shirazi.heytv.util.Displays.windows(svc)
+            .filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+            .mapNotNull { w -> runCatching { w.root }.getOrNull()?.takeIf { it.packageName?.toString() == CINEMA_PKG } }
+            .maxByOrNull { it.rect.width().toLong() * it.rect.height() }
         return best ?: svc.rootInActiveWindow
     }
 
-    private fun activeRoot(): AccessibilityNodeInfo? = svc.rootInActiveWindow
+    private fun activeRoot(): AccessibilityNodeInfo? {
+        val d = dev.shirazi.heytv.util.Displays.dex(svc) ?: return svc.rootInActiveWindow
+        // DeX: the focused window on the desktop display (the phone screen has its own).
+        return dev.shirazi.heytv.util.Displays.windows(svc).filter { it.displayId == d }
+            .firstOrNull { it.isActive || it.isFocused }?.root ?: svc.rootInActiveWindow
+    }
 
     private fun nodes(): List<AccessibilityNodeInfo> = appRoot()?.flatten().orEmpty()
 
@@ -95,7 +100,8 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
     private fun findDesc(desc: String, nodes: List<AccessibilityNodeInfo> = nodes()) =
         nodes.firstOrNull { it.desc.trim().equals(desc, true) }
 
-    private fun sidebarRight(): Int = (screenWidth() * 0.13f).toInt()
+    /** Right edge of CinemaHQ's left sidebar, in screen coordinates (its window may not start at 0 on DeX). */
+    private fun sidebarRight(): Int = (appRoot()?.rect?.left ?: 0) + (screenWidth() * 0.13f).toInt()
 
     fun screenSummary(): String {
         val root = activeRoot() ?: return "(no active window)"
@@ -116,7 +122,7 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
 
     suspend fun tap(x: Float, y: Float): Boolean = suspendCancellableCoroutine { cont ->
         val path = Path().apply { moveTo(x, y) }
-        val gesture = GestureDescription.Builder()
+        val gesture = GestureDescription.Builder().apply { if (android.os.Build.VERSION.SDK_INT >= 30) setDisplayId(dev.shirazi.heytv.util.Displays.target(svc)) }
             .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
             .build()
         val accepted = svc.dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
@@ -200,7 +206,7 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
         val i = Intent(Intent.ACTION_MAIN)
             .setComponent(ComponentName(CINEMA_PKG, CINEMA_ACTIVITY))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        svc.startActivity(i)
+        dev.shirazi.heytv.util.Displays.start(svc, i)
         HeyLog.i("launched CinemaHQ")
     }
 
@@ -303,14 +309,14 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
         val i = Intent(Intent.ACTION_MAIN)
             .setComponent(ComponentName(CINEMA_PKG, CINEMA_ACTIVITY))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        svc.startActivity(i)
+        dev.shirazi.heytv.util.Displays.start(svc, i)
         delay(2500)
     }
 
     suspend fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long = 250): Boolean =
         suspendCancellableCoroutine { cont ->
             val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
-            val gesture = GestureDescription.Builder()
+            val gesture = GestureDescription.Builder().apply { if (android.os.Build.VERSION.SDK_INT >= 30) setDisplayId(dev.shirazi.heytv.util.Displays.target(svc)) }.apply { if (android.os.Build.VERSION.SDK_INT >= 30) setDisplayId(dev.shirazi.heytv.util.Displays.target(svc)) }
                 .addStroke(GestureDescription.StrokeDescription(path, 0, ms))
                 .build()
             val accepted = svc.dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
@@ -407,19 +413,30 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
      * (commitText through the service's own InputConnection), 3) clipboard + ACTION_PASTE.
      */
     private suspend fun typeIntoSearch(query: String) {
-        val edit = searchField() ?: throw DriverException("no search field")
-        // ACTION_CLICK doesn't give the Compose field input focus (no IME, no connection): use a
-        // real tap gesture so the keyboard and the accessibility InputConnection come up.
-        val r = edit.rect
-        tap(r.centerX().toFloat(), r.centerY().toFloat())
-        HeyLog.i("tapped search field")
-        waitFor(2000, 150) { if (android.os.Build.VERSION.SDK_INT >= 33 && svc.inputMethod?.currentInputConnection != null) true else null }
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query)
+        searchField() ?: throw DriverException("no search field")
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query) }
+        // The Compose field only accepts text once it's in editing mode (input focus). A tap gets
+        // it there on a TV box; on DeX the first tap is sometimes lost, so retry a few rounds:
+        // tap -> wait for the input connection -> focus by action -> set the text -> check.
+        repeat(3) { round ->
+            val r = searchField()?.rect ?: return@repeat
+            tap(r.centerX().toFloat(), r.centerY().toFloat())
+            HeyLog.i("tapped search field${if (round > 0) " (again)" else ""}")
+            waitFor(2000, 150) { if (android.os.Build.VERSION.SDK_INT >= 33 && svc.inputMethod?.currentInputConnection != null) true else null }
+            if (android.os.Build.VERSION.SDK_INT >= 33 && svc.inputMethod?.currentInputConnection == null) {
+                searchField()?.let { f -> f.performAction(AccessibilityNodeInfo.ACTION_FOCUS); f.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+                waitFor(1500, 150) { if (svc.inputMethod?.currentInputConnection != null) true else null }
+            }
+            searchField()?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            delay(300)
+            if (fieldHas(query)) { HeyLog.i("typed '$query' (set_text)"); return }
+            if (android.os.Build.VERSION.SDK_INT >= 33) svc.inputMethod?.currentInputConnection?.let { ic ->
+                ic.performContextMenuAction(android.R.id.selectAll); ic.commitText(query, 1, null)
+                delay(300)
+                if (fieldHas(query)) { HeyLog.i("typed '$query' (a11y input method)"); return }
+            }
+            delay(600)
         }
-        searchField()?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        delay(300)
-        if (fieldHas(query)) { HeyLog.i("typed '$query' (set_text)"); return }
 
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             val ic = svc.inputMethod?.currentInputConnection
@@ -465,7 +482,10 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
     fun resultCards(): List<ResultCard> {
         val all = nodes()
         val edit = all.firstOrNull { it.cls == "EditText" }
-        val minTop = (edit?.rect?.bottom ?: 0) + 60
+        // Cards start below the Movies/TV Shows chip row. (A fixed gap under the search box cut off
+        // the whole first row on DeX, where everything is drawn smaller.)
+        val chipBottom = all.filter { it.txt.trim() in CHIP_LABELS && it.rect.top >= (edit?.rect?.bottom ?: 0) }.maxOfOrNull { it.rect.bottom }
+        val minTop = chipBottom ?: ((edit?.rect?.bottom ?: 0) + 60)
         val out = ArrayList<ResultCard>()
         all.filter { it.isClickable && it.rect.top > minTop && it.rect.centerX() > sidebarRight() }
             .forEach { card ->
@@ -1078,6 +1098,7 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
         ?: Rect(0, 0, svc.resources.displayMetrics.widthPixels, svc.resources.displayMetrics.heightPixels)
 
     companion object {
+        private val CHIP_LABELS = setOf("Movies", "TV Shows", "Anime", "Games", "Live TV", "Music")
         private const val STARTUP_FIRST_MS = 6_000L
         private const val STARTUP_EXTRA_MS = 3_000L
         val SIDEBAR_ORDER = listOf("Search", "Movies", "TV Shows", "Live TV", "Anime", "Music", "Games",

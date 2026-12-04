@@ -32,7 +32,14 @@ class OtherApps(private val svc: AccessibilityService, private val prefs: Prefs)
     var currentStream: String? = null
         private set
 
-    fun foreground(): String? = svc.rootInActiveWindow?.packageName?.toString()
+    fun foreground(): String? = activeRoot()?.packageName?.toString()
+
+    /** The focused window on the display apps are shown on (DeX desktop on a phone Player). */
+    private fun activeRoot(): AccessibilityNodeInfo? {
+        val d = dev.shirazi.heytv.util.Displays.dex(svc) ?: return svc.rootInActiveWindow
+        return dev.shirazi.heytv.util.Displays.windows(svc).filter { it.displayId == d && it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+            .let { ws -> ws.firstOrNull { it.isActive || it.isFocused } ?: ws.firstOrNull() }?.root ?: svc.rootInActiveWindow
+    }
 
     /**
      * Wakes the device if it's asleep. On a Shield that also turns the TV on and switches it to
@@ -154,7 +161,7 @@ class OtherApps(private val svc: AccessibilityService, private val prefs: Prefs)
         closeCurrent(keep = YOUTUBE_TV)
         val url = "https://www.youtube.com/results?search_query=" + java.net.URLEncoder.encode(query, "UTF-8") +
             if (playlists) "&sp=EgIQAw%3D%3D" else ""
-        svc.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).setPackage(YOUTUBE_TV).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        dev.shirazi.heytv.util.Displays.start(svc, Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).setPackage(YOUTUBE_TV))
         HeyLog.i("youtube: searching \"$query\"${if (playlists) " (playlists)" else ""}")
         if (!play) return "YouTube results for $query"
         val audio = svc.getSystemService(android.media.AudioManager::class.java)
@@ -299,7 +306,7 @@ class OtherApps(private val svc: AccessibilityService, private val prefs: Prefs)
         val want = if (wantPause) "Pause" else "Play"
         fun find() = nodes().firstOrNull { it.desc.equals(want, true) || it.idIs("exo_${want.lowercase()}") }
         find()?.let { return click(it, "player $want") }
-        val r = svc.rootInActiveWindow?.rect ?: return false
+        val r = activeRoot()?.rect ?: return false
         tap(r.exactCenterX(), r.exactCenterY()); delay(700)
         find()?.let { return click(it, "player $want") }
         return false
@@ -313,12 +320,12 @@ class OtherApps(private val svc: AccessibilityService, private val prefs: Prefs)
         if (!force && foreground() == pkg) return
         val pm = svc.packageManager
         val i = pm.getLeanbackLaunchIntentForPackage(pkg) ?: pm.getLaunchIntentForPackage(pkg) ?: throw DriverException("can't open $pkg")
-        svc.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        dev.shirazi.heytv.util.Displays.start(svc, i)
         HeyLog.i("launched $pkg")
         delay(1500)
     }
 
-    private fun nodes(): List<AccessibilityNodeInfo> = svc.rootInActiveWindow?.flatten().orEmpty()
+    private fun nodes(): List<AccessibilityNodeInfo> = activeRoot()?.flatten().orEmpty()
 
     private suspend fun waitFor(ms: Long, ok: (List<AccessibilityNodeInfo>) -> Boolean): List<AccessibilityNodeInfo>? {
         val end = System.currentTimeMillis() + ms
@@ -341,7 +348,7 @@ class OtherApps(private val svc: AccessibilityService, private val prefs: Prefs)
     }
 
     private suspend fun tap(x: Float, y: Float): Boolean = suspendCancellableCoroutine { cont ->
-        val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, 0, 60)).build()
+        val g = GestureDescription.Builder().apply { if (android.os.Build.VERSION.SDK_INT >= 30) setDisplayId(dev.shirazi.heytv.util.Displays.target(svc)) }.addStroke(GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, 0, 60)).build()
         val ok = svc.dispatchGesture(g, object : AccessibilityService.GestureResultCallback() {
             override fun onCompleted(d: GestureDescription?) { if (cont.isActive) cont.resume(true) }
             override fun onCancelled(d: GestureDescription?) { if (cont.isActive) cont.resume(false) }

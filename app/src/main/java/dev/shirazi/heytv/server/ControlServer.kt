@@ -108,6 +108,14 @@ class ControlServer(
             // Setup: makes the first own-ADB connection, so the TV's "Allow USB debugging?" prompt
             // shows up now (accept with "Always allow") instead of in the middle of a command.
             path == "/selfadb" -> json(Response.Status.OK, JSONObject().put("ok", dev.shirazi.heytv.util.SelfAdb.shell(context, "echo ok")?.trim() == "ok"))
+            // Debug/recovery: a tap at x,y on the display apps are shown on (DeX desktop or default).
+            path == "/tap" && s.method == Method.POST -> {
+                val o = JSONObject(readBody(s))
+                if (o.has("display")) dev.shirazi.heytv.util.Displays.gestureOverride = o.getInt("display")
+                val ok = try { runBlocking { driver.tap(o.getDouble("x").toFloat(), o.getDouble("y").toFloat()) } }
+                    finally { dev.shirazi.heytv.util.Displays.gestureOverride = null }
+                json(Response.Status.OK, JSONObject().put("ok", ok))
+            }
             path == "/key" && s.method == Method.POST -> {
                 // Remote D-pad: up/down/left/right/select/back/home. Not queued behind commands.
                 val key = JSONObject(readBody(s)).optString("key")

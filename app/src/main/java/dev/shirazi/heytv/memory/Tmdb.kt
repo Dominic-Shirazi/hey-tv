@@ -12,7 +12,8 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 
-data class TitleHit(val title: String, val year: Int?, val kind: String, val popularity: Double)
+/** [ambiguous]: several titles share this name (Iron Man 2008 / 1951), so the year matters. */
+data class TitleHit(val title: String, val year: Int?, val kind: String, val popularity: Double, val ambiguous: Boolean = false)
 
 class Tmdb(private val key: String) {
     val enabled get() = key.isNotBlank()
@@ -58,7 +59,7 @@ class Tmdb(private val key: String) {
         if (pool.isEmpty()) return null
         val pick = if (year != null) pool.minByOrNull { kotlin.math.abs((it.year ?: 0) - year) } else pool.maxByOrNull { it.popularity }
         HeyLog.i("tmdb: \"$title\"${year?.let { " ($it)" } ?: ""} -> ${pick?.title} (${pick?.year}, ${pick?.kind}) of ${hits.size} hits")
-        return pick
+        return pick?.copy(ambiguous = pool.size > 1)
     }
 
     private fun norm(s: String) = s.lowercase(Locale.US).replace("&", "and").replace(Regex("[^a-z0-9 ]"), "").replace(Regex("\\s+"), " ").trim()

@@ -105,7 +105,9 @@ class CommandRouter(
         val t = Tmdb(prefs.tmdbKey).takeIf { it.enabled } ?: return i
         val hit = t.resolve(i.title, i.year, i.kind?.name?.lowercase()) ?: return i
         return i.copy(title = hit.title, kind = if (hit.kind == "tv") Kind.TV else Kind.MOVIE,
-            year = if (i.year != null) hit.year else null)
+            // Keep a year when one was asked for, or when several titles share the name (then the
+            // most popular one's year, e.g. Iron Man 2008 rather than 1951).
+            year = if (i.year != null || hit.ambiguous) hit.year else null)
     }
 
     /** Free text ("play iron man", "it keeps buffering") end to end. [ack] hears the acknowledgement. */
