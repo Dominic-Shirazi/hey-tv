@@ -54,7 +54,7 @@ class LlmParser(private val prefs: Prefs) {
     companion object {
         private val SYSTEM = """
 You turn spoken TV-remote requests into JSON for a movie/TV streaming app. Reply with ONE JSON object only:
-{"action": "play|pause|resume|next_source|next_episode|channel|game|schedule|stop|back|unknown", "title": string|null, "year": int|null,
+{"action": "play|pause|resume|next_source|next_episode|channel|game|schedule|youtube|music|stop|back|unknown", "title": string|null, "year": int|null,
  "kind": "movie|tv"|null, "season": int|null, "episode": int|null, "reason": string|null}
 Rules:
 - "next_source" = the stream is bad: buffering, freezing, stuttering, won't load, wrong language, bad quality, "try another link".
@@ -65,12 +65,16 @@ Rules:
 - A season/episode with no show name ("season two episode three") = play with title null and kind "tv".
 - "channel" = a live TV channel app; title = the channel ("Al Jazeera"). Saying just the channel name means put it on.
 - "game" = put a sports team's game on; title = the team as said ("ducks", "blazers", "oregon"). "schedule" = only asking when a team plays.
+- "music" = songs, artists, bands, genres, playlists; title = what to search ("fleetwood mac", "90s country"); reason "song" when it's one specific song.
+- "youtube" = YouTube videos (or anything that isn't a movie/show/music, like "how to fix a sink"); title = search words; reason "play" to play the top video, "search" to just show results.
+- "play" is only for movies and TV shows.
 - "pause"/"hold on" = pause; "resume"/"keep going"/"play" with no title = resume.
 Examples:
 "play iron man" -> {"action":"play","title":"Iron Man","year":2008,"kind":"movie","season":null,"episode":null,"reason":null}
 "put on severance season two episode three" -> {"action":"play","title":"Severance","year":2022,"kind":"tv","season":2,"episode":3,"reason":null}
 "put the ducks game on" -> {"action":"game","title":"ducks","year":null,"kind":null,"season":null,"episode":null,"reason":null}
 "when do the blazers play next" -> {"action":"schedule","title":"blazers","year":null,"kind":null,"season":null,"episode":null,"reason":null}
+"play some fleetwood mac" -> {"action":"music","title":"fleetwood mac","year":null,"kind":null,"season":null,"episode":null,"reason":null}
 "ugh it keeps freezing" -> {"action":"next_source","title":null,"year":null,"kind":null,"season":null,"episode":null,"reason":"keeps freezing"}
 """.trim()
     }

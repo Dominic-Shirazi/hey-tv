@@ -135,7 +135,8 @@ class MainActivity : Activity() {
 
     private fun chooser(): View = ui.column(24).apply {
         val isTv = isTv()
-        addView(ui.space(24))
+        addView(ui.space(12))
+        addView(logo(84), LinearLayout.LayoutParams(ui.dp(84), ui.dp(84)).apply { bottomMargin = ui.dp(10) })
         addView(ui.text("Hey TV", 34f, bold = true))
         addView(ui.text("What will this device do?", 17f, Palette.MUTED), ui.lp(top = 6, bottom = 24))
         addView(roleCard("📺", "TV player", "It's plugged into a TV. It plays from CinemaHQ when a remote asks." +
@@ -438,7 +439,7 @@ class MainActivity : Activity() {
             addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f))
             addView(header("", gear = true))
         })
-        inner.addView(ui.text("📺", 56f).apply { gravity = Gravity.CENTER })
+        inner.addView(logo(112), LinearLayout.LayoutParams(ui.dp(112), ui.dp(112)).apply { gravity = Gravity.CENTER_HORIZONTAL })
         inner.addView(ui.text(prefs.displayName, 34f, bold = true).apply { gravity = Gravity.CENTER }, ui.lp(top = 6))
         inner.addView(ui.text(if (a11y) "Ready for remotes" else "Almost ready", 16f, if (a11y) Palette.OK else Palette.WARN).apply { gravity = Gravity.CENTER }, ui.lp(top = 4, bottom = 22))
         inner.addView(ui.card(22).apply {
@@ -588,6 +589,16 @@ class MainActivity : Activity() {
     }
 
     // ------------------------------------------------------------------ helpers
+
+    /** The app icon (TV with antennas, "Hey" on the screen), rounded. */
+    private fun logo(sizeDp: Int) = android.widget.ImageView(this).apply {
+        setImageDrawable(packageManager.getApplicationIcon(applicationInfo))
+        scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+        clipToOutline = true
+        outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(v: View, o: android.graphics.Outline) { o.setRoundRect(0, 0, v.width, v.height, ui.dp(sizeDp * 0.22f).toFloat()) }
+        }
+    }
 
     private fun isTv() = getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
 

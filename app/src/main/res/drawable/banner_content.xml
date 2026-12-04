@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp" android:height="180dp" android:viewportWidth="320" android:viewportHeight="180">
+    <group android:translateX="10" android:translateY="36" android:scaleX="1.0" android:scaleY="1.0">
+        <path android:strokeColor="#C9D3E6" android:strokeWidth="2.4" android:strokeLineCap="round" android:pathData="M54,36 L42,22 M54,36 L67,21" />
+        <path android:fillColor="#FF8A5B" android:pathData="M42,22 m-2.6,0 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0" />
+        <path android:fillColor="#FF8A5B" android:pathData="M67,21 m-2.6,0 a2.6,2.6 0 1,0 5.2,0 a2.6,2.6 0 1,0 -5.2,0" />
+        <path android:strokeColor="#3E5BB8" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M35,80 L33,85 M75,80 L77,85" />
+        <path android:fillColor="#5B8CFF" android:pathData="M30,35 H80 A7,7 0 0 1 87,42 V74 A7,7 0 0 1 80,81 H30 A7,7 0 0 1 23,74 V42 A7,7 0 0 1 30,35 Z" />
+        <path android:fillColor="#0E1016" android:pathData="M33,40 H70 A5,5 0 0 1 75,45 V71 A5,5 0 0 1 70,76 H33 A5,5 0 0 1 28,71 V45 A5,5 0 0 1 33,40 Z" />
+        <path android:fillColor="#F3F5F9" android:pathData="M81,48 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0" />
+        <path android:fillColor="#F3F5F9" android:pathData="M81,57 m-2.2,0 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0" />
+        <path android:fillColor="#9A6BFF" android:pathData="M79,65 h4 v6 h-4 z" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="3" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M35.5,50 L35.5,66 M43,50 L43,66 M35.5,58 L43,58" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="3" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M48.5,61.2 H57 A4.3,4.3 0 1,0 55.6,64.6" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="3" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M60.5,56.5 L64.5,65 M68.5,56.5 L62.5,70" />
+    </group>
+    <!-- "Hey TV" wordmark, stroked: H e y   T V -->
+    <group android:translateX="118" android:translateY="62">
+        <path android:strokeColor="#F3F5F9" android:strokeWidth="6" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M4,6 L4,52 M28,6 L28,52 M4,29 L28,29" />
+        <path android:strokeColor="#F3F5F9" android:strokeWidth="6" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M42,38 H66 A12,12 0 1,0 62,47.5" />
+        <path android:strokeColor="#F3F5F9" android:strokeWidth="6" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M78,24 L90,50 M102,24 L84,64" />
+        <path android:strokeColor="#5B8CFF" android:strokeWidth="6" android:strokeLineCap="round" android:strokeLineJoin="round"
+            android:pathData="M124,6 H154 M139,6 V52 M164,6 L178,52 L192,6" />
+    </group>
+</vector>

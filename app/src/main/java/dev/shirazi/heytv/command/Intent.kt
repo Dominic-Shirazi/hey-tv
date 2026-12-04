@@ -14,6 +14,10 @@ enum class Action {
     GAME,
     /** Only asks when a team plays (title = team). */
     SCHEDULE,
+    /** YouTube: title = what to search for; reason "play" plays the top result, else just shows results. */
+    YOUTUBE,
+    /** Music through YouTube: title = artist / song / genre. reason "song" = one specific song. */
+    MUSIC,
     UNKNOWN,
 }
 
@@ -79,6 +83,14 @@ object RegexParser {
     private val GAME = Regex("(?i)^(?:(?:can you )?(?:put|turn)(?: on)? |play |watch |find |show me |is |where'?s |get )?(?:the )?(.+?) (?:game|match)(?: on| today| tonight)?$")
     // "when do the ducks play", "when's the ducks game", "what time do the blazers play"
     private val WHEN = Regex("(?i)^(?:when|what time)(?:'s| is| does| do| are)? (?:the )?(.+?)(?: game)?(?: play(?:ing)?)?(?: next| today| tonight)?$")
+    // "search youtube for cat videos", "youtube cat videos", "look up cat videos on youtube"
+    private val YT_SEARCH = Regex("(?i)^(?:(?:search|look up|find)(?: on)? youtube(?: for)?|youtube) (.+)$|^(?:search(?: for)?|look up|find) (.+?) on youtube$")
+    // "play cat videos on youtube", "put on lofi beats on youtube"
+    private val YT_PLAY = Regex("(?i)^(?:play|put on|watch|show me) (.+?) (?:on|from) youtube$")
+    // "play some jazz music", "put on music", "play music by fleetwood mac", "play some fleetwood mac songs"
+    private val MUSIC1 = Regex("(?i)^(?:play|put on) (?:me )?(?:some )?(?:(.+?) )?(?:music|songs|tunes)(?: by (.+))?$")
+    // "play the song dreams by fleetwood mac", "play dreams by fleetwood mac"
+    private val SONG = Regex("(?i)^(?:play|put on) (?:the )?(?:song )?(.+?) by (.+)$")
     private val NUMS = listOf("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
         "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty")
     private val NUM_WORD = Regex("(?i)\\b(season|episode)\\s+(" + NUMS.joinToString("|") + ")\\b")
@@ -91,6 +103,13 @@ object RegexParser {
         if (t.isEmpty()) return null
         if (NEXT_EP.matches(t)) return TvIntent(Action.NEXT_EPISODE)
         if (CHANNEL_AJ.matches(t)) return TvIntent(Action.CHANNEL, title = "Al Jazeera")
+        YT_PLAY.matchEntire(t)?.let { return TvIntent(Action.YOUTUBE, title = it.groupValues[1].trim(), reason = "play") }
+        YT_SEARCH.matchEntire(t)?.let { m -> return TvIntent(Action.YOUTUBE, title = m.groupValues[1].ifEmpty { m.groupValues[2] }.trim(), reason = "search") }
+        MUSIC1.matchEntire(t)?.let { m ->
+            val q = listOf(m.groupValues[1], m.groupValues[2]).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
+            return TvIntent(Action.MUSIC, title = q.ifEmpty { "music" })
+        }
+        SONG.matchEntire(t)?.let { m -> return TvIntent(Action.MUSIC, title = "${m.groupValues[1].trim()} by ${m.groupValues[2].trim()}", reason = "song") }
         if (t.startsWith("when", true) || t.startsWith("what time", true)) WHEN.matchEntire(t)?.let { return TvIntent(Action.SCHEDULE, title = it.groupValues[1].trim()) }
         GAME.matchEntire(t)?.let { m -> m.groupValues[1].trim().takeIf { it.isNotBlank() && !it.contains(Regex("(?i)\\b(next|another|new)\\b")) }?.let { return TvIntent(Action.GAME, title = it) } }
         SE_ONLY.matchEntire(t)?.let { m ->

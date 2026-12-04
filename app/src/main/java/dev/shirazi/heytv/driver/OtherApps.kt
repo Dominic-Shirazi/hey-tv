@@ -67,6 +67,43 @@ class OtherApps(private val svc: AccessibilityService, private val prefs: Prefs)
         throw DriverException("Al Jazeera didn't show its Watch Now button")
     }
 
+    // ------------------------------------------------------------------ YouTube (Android TV app)
+
+    /**
+     * YouTube's TV app (com.google.android.youtube.tv) takes youtube.com/results links. Its screen
+     * isn't visible to accessibility (it draws everything itself), but the first result always sits
+     * in the same spot and is focused, so "play" taps it and then checks that sound started.
+     * [playlists] filters to playlists/mixes (music: keeps playing song after song).
+     */
+    suspend fun youtube(query: String, play: Boolean, playlists: Boolean = false): String {
+        if (!installed(YOUTUBE_TV)) throw DriverException("YouTube isn't installed on this TV")
+        leaveSportzPlayer()
+        val url = "https://www.youtube.com/results?search_query=" + java.net.URLEncoder.encode(query, "UTF-8") +
+            if (playlists) "&sp=EgIQAw%3D%3D" else ""
+        svc.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).setPackage(YOUTUBE_TV).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        HeyLog.i("youtube: searching \"$query\"${if (playlists) " (playlists)" else ""}")
+        if (!play) return "YouTube results for $query"
+        val audio = svc.getSystemService(android.media.AudioManager::class.java)
+        val (w, h) = screenSize()
+        repeat(3) { attempt ->
+            // Results take a few seconds (longer from cold).
+            delay(if (attempt == 0) 5500 else 3000)
+            if (foreground() != YOUTUBE_TV) return@repeat
+            tap(w * 0.22f, h * 0.39f)
+            HeyLog.i("youtube: tapped the first result")
+            val end = System.currentTimeMillis() + 8000
+            while (System.currentTimeMillis() < end) { if (audio.isMusicActive) return "playing YouTube: $query"; delay(400) }
+        }
+        throw DriverException("YouTube didn't start playing")
+    }
+
+    private fun screenSize(): Pair<Float, Float> {
+        val m = android.util.DisplayMetrics()
+        @Suppress("DEPRECATION")
+        svc.getSystemService(android.view.WindowManager::class.java).defaultDisplay.getRealMetrics(m)
+        return m.widthPixels.toFloat() to m.heightPixels.toFloat()
+    }
+
     // ------------------------------------------------------------------ SportzX
 
     /** Finds [game] in SportzX's Live Events and starts the best stream. */
@@ -173,6 +210,14 @@ class OtherApps(private val svc: AccessibilityService, private val prefs: Prefs)
 
     /** Pause/play in Al Jazeera or SportzX's player: show the controls, press the button. */
     suspend fun pressPlayPause(wantPause: Boolean): Boolean {
+        // The media pause/play key reaches whichever app owns the playing media session (YouTube
+        // included, whose buttons accessibility can't see).
+        val audio = svc.getSystemService(android.media.AudioManager::class.java)
+        val code = if (wantPause) android.view.KeyEvent.KEYCODE_MEDIA_PAUSE else android.view.KeyEvent.KEYCODE_MEDIA_PLAY
+        audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code))
+        audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, code))
+        delay(900)
+        if (audio.isMusicActive != wantPause) { HeyLog.i("media key ${if (wantPause) "pause" else "play"}"); return true }
         val want = if (wantPause) "Pause" else "Play"
         fun find() = nodes().firstOrNull { it.desc.equals(want, true) || it.idIs("exo_${want.lowercase()}") }
         find()?.let { return click(it, "player $want") }
@@ -229,6 +274,7 @@ class OtherApps(private val svc: AccessibilityService, private val prefs: Prefs)
     companion object {
         const val ALJAZEERA = "net.aljazeera.english"
         const val SPORTZX = "com.sportzx.live"
+        const val YOUTUBE_TV = "com.google.android.youtube.tv"
         private val FILLER = setOf("the", "vs", "and", "fc", "state", "university", "college", "nba", "nfl", "nhl", "mlb", "ncaa", "ncaaf", "ncaab", "live")
     }
 }

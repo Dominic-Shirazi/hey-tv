@@ -94,6 +94,8 @@ class CommandRouter(
         Action.NEXT_SOURCE -> "Okay, trying another source."
         Action.NEXT_EPISODE -> "Next episode."
         Action.CHANNEL -> "Putting on ${i.title ?: "the channel"}."
+        Action.YOUTUBE -> if (i.reason == "play") "Playing ${i.title} from YouTube." else "Searching YouTube for ${i.title}."
+        Action.MUSIC -> if (i.title.isNullOrBlank() || i.title == "music") "Putting on some music." else "Playing ${i.title}."
         else -> null
     }
 
@@ -120,6 +122,8 @@ class CommandRouter(
         Action.CHANNEL -> "Sorry, I couldn't put on ${i.title ?: "that channel"}."
         Action.GAME -> "Sorry, I couldn't find a stream for the ${i.title ?: ""} game."
         Action.SCHEDULE -> "Sorry, I couldn't get the schedule."
+        Action.YOUTUBE -> "Sorry, YouTube didn't work."
+        Action.MUSIC -> "Sorry, I couldn't get the music going."
         Action.PAUSE, Action.RESUME -> "Nothing is playing."
         else -> "Sorry, that didn't work."
     }
@@ -130,6 +134,16 @@ class CommandRouter(
                 val title = intent.title ?: return@locked CommandResult(false, "play needs a title", intent,
                     speech = "Which show?")
                 apps?.leaveSportzPlayer()
+                if (apps != null && intent.kind == null && intent.year == null && intent.season == null) {
+                    // "play fleetwood mac": nothing in CinemaHQ by that name -> it's probably music.
+                    try { return@locked CommandResult(true, driver.play(title, null, null, null, null), intent) }
+                    catch (e: DriverException) {
+                        if (e.message?.startsWith("no results") != true) throw e
+                        HeyLog.i("no movie/show called '$title'; trying music")
+                        return@locked CommandResult(true, apps.youtube("$title mix", play = true, playlists = true), intent,
+                            speech = "I didn't find a movie called $title, so here's music.")
+                    }
+                }
                 CommandResult(true, driver.play(title, intent.year, intent.kind, intent.season, intent.episode), intent)
             }
             Action.PAUSE -> {
@@ -155,6 +169,19 @@ class CommandRouter(
                     return@locked CommandResult(false, say, intent, speech = say)
                 }
                 CommandResult(true, a.alJazeeraLive(), intent)
+            }
+            Action.YOUTUBE -> {
+                val a = apps ?: throw DriverException("no app driver")
+                val q = intent.title ?: return@locked CommandResult(false, "search for what?", intent, speech = "What should I look for?", expectReply = true)
+                CommandResult(true, a.youtube(q, play = intent.reason == "play"), intent)
+            }
+            Action.MUSIC -> {
+                val a = apps ?: throw DriverException("no app driver")
+                val q = intent.title?.takeIf { it.isNotBlank() && it != "music" } ?: "feel good music"
+                // One song: that video (autoplay continues with similar songs). Artist/genre: a
+                // playlist or mix, so it keeps going.
+                CommandResult(true, if (intent.reason == "song") a.youtube("$q official audio", play = true)
+                    else a.youtube("$q mix", play = true, playlists = true), intent)
             }
             Action.GAME, Action.SCHEDULE -> {
                 val team = intent.title ?: return@locked CommandResult(false, "which team?", intent, speech = "Which team?", expectReply = true)
@@ -194,7 +221,7 @@ class CommandRouter(
 
     companion object {
         /** Fixed phrases worth caching on the phone at startup. */
-        private val OTHER_APPS = setOf(OtherApps.ALJAZEERA, OtherApps.SPORTZX)
+        private val OTHER_APPS = setOf(OtherApps.ALJAZEERA, OtherApps.SPORTZX, OtherApps.YOUTUBE_TV)
 
         val COMMON_PHRASES = listOf(
             "Putting on Al Jazeera.",
