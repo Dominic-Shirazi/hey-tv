@@ -120,6 +120,13 @@ class CinemaAccessibilityService : AccessibilityService() {
      * focusable item in that direction, and OK clicks the focused item.
      */
     fun navKey(key: String): Boolean {
+        // A D-pad press on a sleeping box wakes it (and the TV) instead of moving anything.
+        if (!getSystemService(android.os.PowerManager::class.java).isInteractive) {
+            @Suppress("DEPRECATION")
+            getSystemService(android.os.PowerManager::class.java)
+                .newWakeLock(android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP, "heytv:key").acquire(3000)
+            return true
+        }
         val sdk33 = android.os.Build.VERSION.SDK_INT >= 33
         return when (key) {
             "back" -> performGlobalAction(GLOBAL_ACTION_BACK)

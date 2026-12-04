@@ -129,6 +129,8 @@ class CommandRouter(
     }
 
     private suspend fun executeUnsafe(intent: TvIntent): CommandResult = locked {
+        // Anything that changes the screen wakes a sleeping box (and the TV) first.
+        if (intent.action !in setOf(Action.SCHEDULE, Action.UNKNOWN)) apps?.wakeUp()
         when (intent.action) {
             Action.PLAY -> {
                 val title = intent.title ?: return@locked CommandResult(false, "play needs a title", intent,

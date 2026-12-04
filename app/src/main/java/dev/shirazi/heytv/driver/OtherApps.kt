@@ -32,6 +32,22 @@ class OtherApps(private val svc: AccessibilityService, private val prefs: Prefs)
         private set
 
     fun foreground(): String? = svc.rootInActiveWindow?.packageName?.toString()
+
+    /**
+     * Wakes the device if it's asleep. On a Shield that also turns the TV on and switches it to
+     * this input over HDMI-CEC (when the TV allows it: Anynet+ / Bravia Sync / SimpLink...).
+     * Returns true if it had to wake (callers give the TV a moment).
+     */
+    @Suppress("DEPRECATION")
+    suspend fun wakeUp(): Boolean {
+        val pm = svc.getSystemService(android.os.PowerManager::class.java)
+        if (pm.isInteractive) return false
+        HeyLog.i("waking the device (and the TV over HDMI-CEC)")
+        pm.newWakeLock(android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP, "heytv:wake")
+            .acquire(5000)
+        delay(3000)
+        return true
+    }
     fun isSportzX() = foreground() == SPORTZX
     fun isAlJazeera() = foreground() == ALJAZEERA
 
