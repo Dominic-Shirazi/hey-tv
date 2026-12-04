@@ -52,7 +52,7 @@ class WhisperClient(private val prefs: Prefs) {
     }
 
     companion object {
-        private const val PROMPT =
+        const val PROMPT =
             "Play Iron Man. Pause. Resume. Next source, it keeps buffering. Season 2 episode 3."
     }
 }

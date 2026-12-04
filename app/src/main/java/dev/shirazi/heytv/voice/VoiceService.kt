@@ -132,6 +132,7 @@ class VoiceService : Service() {
         var rawSince = 0L
         var playingStable = lastRawPlaying
         Speaker.get(this).warm(CommandRouter.COMMON_PHRASES)
+        Hints.refreshIfStale(this, prefs)
         var wasSpeaking = false
         rec.startRecording()
         state = "listening"
@@ -259,7 +260,7 @@ class VoiceService : Service() {
                     HeyLog.i("voice: soft wake rejected; dropping ${pcm.size / 16} ms clip"); return@execute
                 }
                 val t0 = SystemClock.elapsedRealtime()
-                val raw = runCatching { WhisperClient(prefs).transcribe(pcm) }
+                val raw = runCatching { WhisperClient(prefs).transcribe(pcm, Hints.prompt(this, prefs)) }
                     .onFailure { HeyLog.w("voice: STT failed", it) }.getOrNull()
                 // The clip can start with the tail of the wake phrase ("TV, play Iron Man").
                 val text = raw?.replace(WAKE_PREFIX_RE, "")?.trim()
@@ -282,6 +283,8 @@ class VoiceService : Service() {
                 updateNotification("\"$text\"")
                 val r = runBlocking { sink.handleText(text) { ack -> speaker.say(ack) } }
                 lastResult = (if (r.ok) "OK " else "FAIL ") + r.message
+                if (prefs.isRemote) dev.shirazi.heytv.memory.TurnLog.add(this, org.json.JSONObject().put("raw", raw).put("heard", text)
+                    .put("tv", Targets.selected(prefs)?.name).put("ok", r.ok).put("message", r.message).put("speech", r.speech))
                 HeyLog.i("voice: ${lastResult}")
                 val speech = r.speech
                 if (speech != null) {

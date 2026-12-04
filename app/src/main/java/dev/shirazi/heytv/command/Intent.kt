@@ -18,6 +18,10 @@ enum class Action {
     YOUTUBE,
     /** Music through YouTube: title = artist / song / genre. reason "song" = one specific song. */
     MUSIC,
+    /** "remember that ..." (reason = the fact) — household memory. */
+    REMEMBER,
+    /** "forget ..." (reason = what). */
+    FORGET,
     UNKNOWN,
 }
 
@@ -91,6 +95,8 @@ object RegexParser {
     private val MUSIC1 = Regex("(?i)^(?:play|put on) (?:me )?(?:some )?(?:(.+?) )?(?:music|songs|tunes)(?: by (.+))?$")
     // "play the song dreams by fleetwood mac", "play dreams by fleetwood mac"
     private val SONG = Regex("(?i)^(?:play|put on) (?:the )?(?:song )?(.+?) by (.+)$")
+    private val REMEMBER_RE = Regex("(?i)^(?:please )?(?:remember|note|keep in mind)(?: that)?[,:]? (.+)$")
+    private val FORGET_RE = Regex("(?i)^(?:please )?forget(?: about| that)? (.+)$")
     private val NUMS = listOf("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
         "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty")
     private val NUM_WORD = Regex("(?i)\\b(season|episode)\\s+(" + NUMS.joinToString("|") + ")\\b")
@@ -102,6 +108,8 @@ object RegexParser {
             .replace(NUM_WORD) { m -> m.groupValues[1] + " " + (NUMS.indexOf(m.groupValues[2].lowercase()) + 1) }
         if (t.isEmpty()) return null
         if (NEXT_EP.matches(t)) return TvIntent(Action.NEXT_EPISODE)
+        REMEMBER_RE.matchEntire(t)?.let { return TvIntent(Action.REMEMBER, reason = it.groupValues[1].trim()) }
+        FORGET_RE.matchEntire(t)?.let { return TvIntent(Action.FORGET, reason = it.groupValues[1].trim()) }
         if (CHANNEL_AJ.matches(t)) return TvIntent(Action.CHANNEL, title = "Al Jazeera")
         YT_PLAY.matchEntire(t)?.let { return TvIntent(Action.YOUTUBE, title = it.groupValues[1].trim(), reason = "play") }
         YT_SEARCH.matchEntire(t)?.let { m -> return TvIntent(Action.YOUTUBE, title = m.groupValues[1].ifEmpty { m.groupValues[2] }.trim(), reason = "search") }

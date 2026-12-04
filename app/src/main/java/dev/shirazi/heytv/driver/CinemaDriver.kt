@@ -179,10 +179,24 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
     /** When CinemaHQ was last (re)launched. A cold start shows a splash that matches no known screen. */
     private var launchedAt = 0L
     private var profileWait = 0L
-    private fun starting() = SystemClock.elapsedRealtime() - launchedAt < STARTUP_GRACE_MS
+    /**
+     * True while CinemaHQ may still be starting: 6 s after a launch, then 3 s more and a final 3 s
+     * only if CinemaHQ is actually in front (just slow). During this the driver only waits; it
+     * still checks every ~0.8 s and carries on the moment a known screen shows up.
+     */
+    private fun starting(): Boolean {
+        val since = SystemClock.elapsedRealtime() - launchedAt
+        if (since < STARTUP_FIRST_MS) return true
+        if (since >= STARTUP_FIRST_MS + 2 * STARTUP_EXTRA_MS) return false
+        val inFront = activeRoot()?.packageName?.toString() == CINEMA_PKG
+        val stage = 1 + ((since - STARTUP_FIRST_MS) / STARTUP_EXTRA_MS).toInt()
+        if (inFront && stage != loggedStage) { loggedStage = stage; HeyLog.i("CinemaHQ still starting: waiting 3 s more ($stage of 2)") }
+        return inFront
+    }
+    private var loggedStage = 0
 
     private fun launchApp() {
-        launchedAt = SystemClock.elapsedRealtime()
+        launchedAt = SystemClock.elapsedRealtime(); loggedStage = 0
         val i = Intent(Intent.ACTION_MAIN)
             .setComponent(ComponentName(CINEMA_PKG, CINEMA_ACTIVITY))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
@@ -1064,7 +1078,8 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
         ?: Rect(0, 0, svc.resources.displayMetrics.widthPixels, svc.resources.displayMetrics.heightPixels)
 
     companion object {
-        private const val STARTUP_GRACE_MS = 12_000L
+        private const val STARTUP_FIRST_MS = 6_000L
+        private const val STARTUP_EXTRA_MS = 3_000L
         val SIDEBAR_ORDER = listOf("Search", "Movies", "TV Shows", "Live TV", "Anime", "Music", "Games",
             "Favourites", "Downloads", "History", "Services", "Settings")
         val SIDEBAR_LABELS = SIDEBAR_ORDER.toSet()

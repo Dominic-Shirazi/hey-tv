@@ -23,6 +23,7 @@ import java.util.Locale
 import kotlin.coroutines.resume
 
 class OtherApps(private val svc: AccessibilityService, private val prefs: Prefs) {
+    val context: android.content.Context get() = svc
 
     // What's on, for "new source" / pause.
     private var lastGame: Game? = null

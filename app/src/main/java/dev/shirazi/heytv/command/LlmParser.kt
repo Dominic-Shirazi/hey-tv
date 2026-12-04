@@ -13,7 +13,8 @@ import java.net.URL
 
 class LlmParser(private val prefs: Prefs) {
 
-    fun parse(text: String): TvIntent? {
+    /** [household] = Memory.promptBlock(), appended to the instructions. */
+    fun parse(text: String, household: String = ""): TvIntent? {
         if (prefs.llmApiKey.isBlank()) {
             HeyLog.i("LLM skipped: no API key configured")
             return null
@@ -25,7 +26,9 @@ class LlmParser(private val prefs: Prefs) {
             put("chat_template_kwargs", JSONObject().put("enable_thinking", false))
             put("response_format", JSONObject().put("type", "json_object"))
             put("messages", JSONArray()
-                .put(JSONObject().put("role", "system").put("content", SYSTEM))
+                // One system message (Bonsai2's template rejects a second): fixed instructions first so
+                // the prefix stays cached, the household block appended after them.
+                .put(JSONObject().put("role", "system").put("content", if (household.isBlank()) SYSTEM else SYSTEM + "\n\n" + household))
                 .put(JSONObject().put("role", "user").put("content", text)))
         }
         val t0 = System.currentTimeMillis()
@@ -54,12 +57,12 @@ class LlmParser(private val prefs: Prefs) {
     companion object {
         private val SYSTEM = """
 You turn spoken TV-remote requests into JSON for a movie/TV streaming app. Reply with ONE JSON object only:
-{"action": "play|pause|resume|next_source|next_episode|channel|game|schedule|youtube|music|stop|back|unknown", "title": string|null, "year": int|null,
+{"action": "play|pause|resume|next_source|next_episode|channel|game|schedule|youtube|music|remember|forget|stop|back|unknown", "title": string|null, "year": int|null,
  "kind": "movie|tv"|null, "season": int|null, "episode": int|null, "reason": string|null}
 Rules:
 - "next_source" = the stream is bad: buffering, freezing, stuttering, won't load, wrong language, bad quality, "try another link".
 - A title said on its own, with no verb ("grumpy old men"), means play it.
-- For play: title = the official title, spelled correctly. The speaker may have an accent and speech-to-text makes mistakes: fix them ("iron men" -> "Iron Man", "grumpier old man" -> "Grumpy Old Men").
+- For play: title = the official title, spelled correctly. The speaker may have an accent and speech-to-text makes mistakes: fix them ("iron men" -> "Iron Man", "the cousin vinny" -> "My Cousin Vinny"). But if what was heard is (nearly) a real title itself, keep that one; don't swap it for a more famous film ("grumpier old men" is the 1995 sequel, not "Grumpy Old Men").
 - Words like "the original", "the first one", "the old one", "the new one", "the remake" pick a version: drop them from the title and give that version's year ("Superman, the original" -> "Superman", 1978).
 - For play, always set kind ("movie" or "tv") when you know it.
 - year: the year the user said; if they didn't say one, the release year of the version they most likely mean.
@@ -71,10 +74,13 @@ Rules:
 - "music" = songs, artists, bands, genres, playlists; title = what to search ("fleetwood mac", "90s country"); reason "song" when it's one specific song.
 - "youtube" = YouTube videos (or anything that isn't a movie/show/music, like "how to fix a sink"); title = search words; reason "play" to play the top video, "search" to just show results.
 - "play" is only for movies and TV shows.
+- "remember" = the person tells you something to keep (reason = the fact, e.g. "the ducks means Oregon"); "forget" = drop something (reason = what).
+- Use what you're told about the household: "the show we were watching" is the most recent show; favourites and nicknames apply.
 - "pause"/"hold on" = pause; "resume"/"keep going"/"play" with no title = resume.
 Examples:
 "play iron man" -> {"action":"play","title":"Iron Man","year":2008,"kind":"movie","season":null,"episode":null,"reason":null}
 "superman the original" -> {"action":"play","title":"Superman","year":1978,"kind":"movie","season":null,"episode":null,"reason":null}
+"grumpier old man" -> {"action":"play","title":"Grumpier Old Men","year":1995,"kind":"movie","season":null,"episode":null,"reason":null}
 "grumpy old men" -> {"action":"play","title":"Grumpy Old Men","year":1993,"kind":"movie","season":null,"episode":null,"reason":null}
 "put on severance season two episode three" -> {"action":"play","title":"Severance","year":2022,"kind":"tv","season":2,"episode":3,"reason":null}
 "put the ducks game on" -> {"action":"game","title":"ducks","year":null,"kind":null,"season":null,"episode":null,"reason":null}

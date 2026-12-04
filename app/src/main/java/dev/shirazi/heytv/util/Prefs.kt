@@ -142,6 +142,11 @@ class Prefs(context: Context) {
         get() = sp.getString("last_source", "")!!
         set(v) = sp.edit().putString("last_source", v).apply()
 
+    /** TMDB key (API Read Access Token or v3 API key) for title lookups; blank = off. */
+    var tmdbKey: String
+        get() = sp.getString("tmdb_key", "")!!
+        set(v) = sp.edit().putString("tmdb_key", v.trim()).apply()
+
     // ---- sports ----
 
     /** Teams that win a tie ("the ducks" = Oregon, not Anaheim). Comma-separated display names. */

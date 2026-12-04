@@ -47,7 +47,7 @@ class CinemaAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         val prefs = Prefs(this)
         driver = CinemaDriver(this, prefs)
-        router = CommandRouter(driver, prefs, OtherApps(this, prefs), cacheDir)
+        router = CommandRouter(driver, prefs, OtherApps(this, prefs), cacheDir, dev.shirazi.heytv.memory.Memory.get(this))
         instance = this
         keepWirelessDebuggingOn()
         applyRole()

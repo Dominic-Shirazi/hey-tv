@@ -61,7 +61,7 @@ class RemoteClient(val target: Target) : CommandSink {
         val parsed = runCatching { post(target, "/parse", JSONObject().put("text", text), 25_000) }
             .getOrElse { return@withContext unreachable(it) }
         parsed.optString("ack").takeIf { it.isNotBlank() }?.let { ack?.invoke(it) }
-        run(parsed)
+        run(parsed, heard = text)
     }
 
     /** Runs an intent the Remote built itself (quick buttons, "send to TV"). */
@@ -73,10 +73,10 @@ class RemoteClient(val target: Target) : CommandSink {
         run(o)
     }
 
-    private fun run(parsed: JSONObject): CommandResult {
+    private fun run(parsed: JSONObject, heard: String? = null): CommandResult {
         val intent = parsed.optJSONObject("intent")
         val r = runCatching {
-            post(target, "/command", JSONObject().put("intent", intent).put("speak", false), 150_000)
+            post(target, "/command", JSONObject().put("intent", intent).put("speak", false).put("heard", heard), 150_000)
         }.getOrElse { return unreachable(it) }
         return CommandResult(
             ok = r.optBoolean("ok"),
@@ -88,6 +88,11 @@ class RemoteClient(val target: Target) : CommandSink {
     }
 
     fun status(): JSONObject = get(target, "/status", 4000)
+
+    /** Whisper hint words from this Player's household memory. */
+    fun hints(): List<String> = runCatching {
+        val a = get(target, "/hints", 4000).getJSONArray("hints"); (0 until a.length()).map { a.getString(it) }
+    }.getOrDefault(emptyList())
 
     /** D-pad press: up/down/left/right/select/back/home. */
     fun key(k: String): Boolean = runCatching { post(target, "/key", JSONObject().put("key", k), 3000).optBoolean("ok") }

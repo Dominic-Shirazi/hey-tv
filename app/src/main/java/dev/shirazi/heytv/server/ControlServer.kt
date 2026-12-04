@@ -3,6 +3,7 @@
 //     -> claude mcp add --transport http heytv http://<phone>:8765/mcp --header "Authorization: Bearer <token>"
 //   * Plain REST for scripts and the Fold remote: POST /command {"text": "..."}, GET /screen,
 //     GET /status, GET /log, POST /config.
+//   * GET/POST /memory (household notes, aliases, watched), GET /hints, GET /turns?n=50.
 //   * POST /key {"key": up|down|left|right|select|back|home}: a remote's D-pad.
 //   * Pairing (no token): POST /pair/request shows a 4-digit code on this screen, POST /pair/confirm
 //     {"code"} returns the token. GET /health also says this device's name and role.
@@ -23,6 +24,8 @@ import dev.shirazi.heytv.voice.WakeWordEngine
 import dev.shirazi.heytv.BuildConfig
 import dev.shirazi.heytv.command.CommandRouter
 import dev.shirazi.heytv.command.TvIntent
+import dev.shirazi.heytv.memory.Memory
+import dev.shirazi.heytv.memory.TurnLog
 import dev.shirazi.heytv.util.HeyLog
 import dev.shirazi.heytv.util.Prefs
 import fi.iki.elonen.NanoHTTPD
@@ -87,8 +90,13 @@ class ControlServer(
                 // asks for that: it does the talking itself).
                 val speaker = if (o.optBoolean("speak", true)) Speaker.get(context) else null
                 val r = runBlocking {
-                    o.optJSONObject("intent")?.let { i -> router.execute(TvIntent.fromJson(i, "remote")) }
-                        ?: router.handleText(o.optString("text")) { ack -> speaker?.say(ack) }
+                    o.optJSONObject("intent")?.let { i ->
+                        val intent = TvIntent.fromJson(i, "remote")
+                        val t0 = System.currentTimeMillis()
+                        router.execute(intent).also { res ->
+                            router.logTurn(o.optString("heard").ifBlank { null }, intent, null, res, System.currentTimeMillis() - t0)
+                        }
+                    } ?: router.handleText(o.optString("text")) { ack -> speaker?.say(ack) }
                 }
                 r.speech?.let { sp -> speaker?.say(sp) { if (r.expectReply && o.optBoolean("listen_reply", false)) VoiceService.talk(context) } }
                 json(Response.Status.OK, JSONObject().put("ok", r.ok).put("message", r.message)
@@ -147,6 +155,18 @@ class ControlServer(
                 context.stopService(Intent(context, VoiceService::class.java))
                 json(Response.Status.OK, JSONObject().put("ok", true))
             }
+            // Household memory: GET it; POST {"note"} / {"alias": {"said","meant"}} / {"forget"}.
+            path == "/memory" && s.method == Method.GET -> json(Response.Status.OK, Memory.get(context).toJson())
+            path == "/memory" && s.method == Method.POST -> {
+                val o = JSONObject(readBody(s)); val m = Memory.get(context)
+                o.optString("note").takeIf { it.isNotBlank() }?.let { m.addNote(it) }
+                o.optJSONObject("alias")?.let { a -> m.addAlias(a.getString("said"), a.getString("meant")) }
+                val forgot = o.optString("forget").takeIf { it.isNotBlank() }?.let { m.forget(it) } ?: 0
+                json(Response.Status.OK, m.toJson().put("forgot", forgot))
+            }
+            // Words a Remote primes Whisper with (titles this house watches, alias targets).
+            path == "/hints" -> json(Response.Status.OK, JSONObject().put("hints", JSONArray(Memory.get(context).hints())))
+            path == "/turns" -> text(TurnLog.tail(context, s.parameters["n"]?.firstOrNull()?.toIntOrNull() ?: 50).joinToString(separator = "\n"))
             path == "/screen" -> text(driver.screenSummary())
             path == "/status" -> json(Response.Status.OK, status())
             path == "/log" -> text(HeyLog.tail(200).joinToString("\n"))
@@ -166,6 +186,8 @@ class ControlServer(
                 if (o.has("tts_base_url")) prefs.ttsBaseUrl = o.getString("tts_base_url")
                 if (o.has("tts_profile_id")) prefs.ttsProfileId = o.getString("tts_profile_id")
                 if (o.has("talk_back")) prefs.talkBack = o.getBoolean("talk_back")
+                if (o.has("tmdb_key")) prefs.tmdbKey = o.getString("tmdb_key")
+                if (o.has("favorite_teams")) prefs.favoriteTeams = o.getString("favorite_teams").split(',')
                 HeyLog.i("config updated: ${o.keys().asSequence().toList()}")
                 json(Response.Status.OK, JSONObject().put("ok", true))
             }
@@ -183,6 +205,7 @@ class ControlServer(
         put("current_source", driver.currentSource?.let { JSONObject().put("label", it.label).put("quality", it.quality).put("format", it.format) })
         put("provider_scores", JSONObject(prefs.providerScores() as Map<*, *>))
         put("llm_configured", prefs.llmApiKey.isNotBlank())
+        put("tmdb_configured", prefs.tmdbKey.isNotBlank())
         put("voice", JSONObject().put("state", VoiceService.state).put("last_heard", VoiceService.lastHeard)
             .put("last_result", VoiceService.lastResult).put("stt", prefs.sttBaseUrl)
             .put("wake_threshold", prefs.wakeThreshold.toDouble()).put("wake_playback_boost", prefs.wakePlaybackBoost.toDouble())

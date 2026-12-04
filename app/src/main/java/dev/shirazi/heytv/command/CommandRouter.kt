@@ -12,6 +12,9 @@ import dev.shirazi.heytv.driver.Kind
 import dev.shirazi.heytv.driver.NeedEpisodeException
 import dev.shirazi.heytv.driver.NoSuchEpisodeException
 import dev.shirazi.heytv.driver.OtherApps
+import dev.shirazi.heytv.memory.Memory
+import dev.shirazi.heytv.memory.Tmdb
+import dev.shirazi.heytv.memory.TurnLog
 import dev.shirazi.heytv.sports.Schedule
 import dev.shirazi.heytv.sports.Verdict
 import dev.shirazi.heytv.util.HeyLog
@@ -37,6 +40,8 @@ class CommandRouter(
     /** Al Jazeera / SportzX (null in tests). */
     val apps: OtherApps? = null,
     cacheDir: java.io.File? = null,
+    /** Household memory on this Player (null in tests). */
+    val memory: Memory? = null,
 ) : CommandSink {
     private val llm = LlmParser(prefs)
     private val lock = Mutex()
@@ -56,7 +61,7 @@ class CommandRouter(
         // and accent errors ("grumpier old man"), resolves "Superman, the original" to Superman
         // (1978), and says movie vs show, which saves searching both CinemaHQ tabs (~15 s).
         if (quick != null && !(quick.action == Action.PLAY && quick.title != null && (quick.kind == null || quick.year == null))) return quick
-        val smart = if (prefs.llmApiKey.isNotBlank()) withContext(Dispatchers.IO) { llm.parse(text) } else null
+        val smart = if (prefs.llmApiKey.isNotBlank()) withContext(Dispatchers.IO) { llm.parse(text, memory?.promptBlock().orEmpty()) } else null
         if (quick != null) {
             if (smart?.action == Action.PLAY && !smart.title.isNullOrBlank()) {
                 return trustYear(text, smart.copy(season = smart.season ?: quick.season, episode = smart.episode ?: quick.episode,
@@ -83,15 +88,41 @@ class CommandRouter(
                 i.title?.split(' ')?.fold(text.lowercase()) { acc, w -> acc.replace(w.lowercase(), " ") } ?: text)) i.copy(year = null) else i
 
     /** Parse plus filling in the open/last show; what a Remote asks for before speaking its ack. */
-    suspend fun prepare(text: String): TvIntent = fillShow(parse(text))
+    suspend fun prepare(text: String): TvIntent {
+        // Household aliases first ("the ducks" -> "Oregon Ducks", a word Whisper keeps mishearing).
+        val said = memory?.applyAliases(text) ?: text
+        if (said != text) HeyLog.i("aliases: \"$text\" -> \"$said\"")
+        return withContext(Dispatchers.IO) { resolveTitle(text, fillShow(parse(said))) }
+    }
+
+    /**
+     * TMDB check for a play request (when a key is set): the real title, movie vs show, and —
+     * when a version was asked for or several titles share the name — its year.
+     */
+    private fun resolveTitle(text: String, i: TvIntent): TvIntent {
+        if (i.action != Action.PLAY || i.title.isNullOrBlank() || i.season != null) return i
+        val t = Tmdb(prefs.tmdbKey).takeIf { it.enabled } ?: return i
+        val hit = t.resolve(i.title, i.year, i.kind?.name?.lowercase()) ?: return i
+        return i.copy(title = hit.title, kind = if (hit.kind == "tv") Kind.TV else Kind.MOVIE,
+            year = if (i.year != null) hit.year else null)
+    }
 
     /** Free text ("play iron man", "it keeps buffering") end to end. [ack] hears the acknowledgement. */
     override suspend fun handleText(text: String, ack: ((String) -> Unit)?): CommandResult {
         HeyLog.i("command: \"$text\"")
         val intent = prepare(text)
         HeyLog.i("intent: ${intent.toJson()}")
-        ack(intent)?.let { a -> ack?.invoke(a) }
-        return execute(intent)
+        val said = ack(intent)
+        said?.let { a -> ack?.invoke(a) }
+        val t0 = System.currentTimeMillis()
+        return execute(intent).also { r -> logTurn(text, intent, said, r, System.currentTimeMillis() - t0) }
+    }
+
+    /** Turn log (files/turns.jsonl) for this Player; the Context comes from the driver's service. */
+    fun logTurn(text: String?, intent: TvIntent?, ack: String?, r: CommandResult, ms: Long) {
+        val ctx = apps?.context ?: return
+        TurnLog.add(ctx, org.json.JSONObject().put("heard", text).put("intent", intent?.toJson()).put("ack", ack)
+            .put("ok", r.ok).put("message", r.message).put("speech", r.speech).put("ms", ms))
     }
 
     /**
@@ -151,6 +182,7 @@ class CommandRouter(
         Action.SCHEDULE -> "Sorry, I couldn't get the schedule."
         Action.YOUTUBE -> "Sorry, YouTube didn't work."
         Action.MUSIC -> "Sorry, I couldn't get the music going."
+        Action.REMEMBER, Action.FORGET -> "Sorry, I couldn't save that."
         Action.PAUSE, Action.RESUME -> "Nothing is playing."
         else -> "Sorry, that didn't work."
     }
@@ -174,6 +206,7 @@ class CommandRouter(
                     }
                 }
                 CommandResult(true, driver.play(title, intent.year, intent.kind, intent.season, intent.episode), intent)
+                    .also { remembered(title, intent) }
             }
             Action.PAUSE -> {
                 if (apps?.foreground() in OTHER_APPS) { if (!apps!!.pressPlayPause(true)) throw DriverException("no pause button") }
@@ -198,6 +231,22 @@ class CommandRouter(
                     return@locked CommandResult(false, say, intent, speech = say)
                 }
                 CommandResult(true, a.alJazeeraLive(), intent)
+            }
+            Action.REMEMBER -> {
+                val m = memory ?: throw DriverException("no memory here")
+                val fact = intent.reason?.trim()?.trimEnd('.') ?: return@locked CommandResult(false, "remember what?", intent, speech = "What should I remember?", expectReply = true)
+                // "the ducks means Oregon", "when I say X I mean Y", "by X I mean Y" -> an alias.
+                val alias = ALIAS_RES.firstNotNullOfOrNull { it.matchEntire(fact) }
+                val say = if (alias != null) {
+                    val (k, v) = alias.groupValues[1].trim() to alias.groupValues[2].trim()
+                    m.addAlias(k, v); "Got it. $k means $v."
+                } else { m.addNote(fact); "Got it. I'll remember that $fact." }
+                CommandResult(true, say, intent, speech = say)
+            }
+            Action.FORGET -> {
+                val n = memory?.forget(intent.reason.orEmpty()) ?: 0
+                val say = if (n > 0) "Okay, I forgot that." else "I didn't have anything about that."
+                CommandResult(n > 0, say, intent, speech = say)
             }
             Action.YOUTUBE -> {
                 val a = apps ?: throw DriverException("no app driver")
@@ -230,11 +279,18 @@ class CommandRouter(
                 }
             }
             Action.NEXT_EPISODE -> CommandResult(true, driver.nextEpisode(), intent)
+                .also { driver.currentShow?.let { sh -> memory?.recordWatched(sh, "tv", null, driver.currentSeason, driver.currentEpisode) } }
             Action.STOP -> { driver.back(); CommandResult(true, "Stopped", intent) }
             Action.BACK -> { driver.back(); CommandResult(true, "Back", intent) }
             Action.UNKNOWN -> CommandResult(false, "Didn't understand: ${intent.reason}", intent,
                 speech = "Sorry, I didn't catch that.")
         }
+    }
+
+    private fun remembered(title: String, i: TvIntent) {
+        val show = driver.currentShow
+        if (show != null && i.kind != Kind.MOVIE) memory?.recordWatched(show, "tv", null, driver.currentSeason, driver.currentEpisode)
+        else memory?.recordWatched(driver.currentTitle ?: title, i.kind?.name?.lowercase(), i.year)
     }
 
     /** Runs a single driver operation under the lock (used by the individual MCP tools). */
@@ -250,6 +306,11 @@ class CommandRouter(
 
     companion object {
         /** Fixed phrases worth caching on the phone at startup. */
+        private val ALIAS_RES = listOf(
+            Regex("(?i)^(?:when (?:i|we|dad|he|she) says? )(.+?),? (?:i|we|he|she) means? (.+)$"),
+            Regex("(?i)^by (.+?),? (?:i|we|he|she) means? (.+)$"),
+            Regex("(?i)^(.+?) (?:means|is short for|refers to) (?:the )?(.+)$"),
+        )
         private val VERSION_WORDS = Regex("(?i)\\b(original|first|old|older|classic|new|newer|newest|latest|remake|reboot|(19|20)\\d\\d)\\b")
         private val OTHER_APPS = setOf(OtherApps.ALJAZEERA, OtherApps.SPORTZX, OtherApps.YOUTUBE_TV)
 

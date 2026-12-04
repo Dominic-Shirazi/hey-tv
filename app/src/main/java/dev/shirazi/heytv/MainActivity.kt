@@ -519,6 +519,31 @@ class MainActivity : Activity() {
             }
         }
 
+        if (!remote) section(this, "Household memory") {
+            val m = dev.shirazi.heytv.memory.Memory.get(this@MainActivity)
+            addView(ui.text("Hey TV uses these to understand this home. Add by voice: \"remember that the Ducks means Oregon\".", 13f, Palette.MUTED), ui.lp(bottom = 8))
+            val items = m.aliases().map { (k, v) -> "\"$k\" means $v" to k } + m.notes().map { it to it }
+            if (items.isEmpty()) addView(ui.text("Nothing yet.", 15f, Palette.MUTED))
+            items.forEach { (label, key) ->
+                addView(ui.row().apply {
+                    addView(ui.text(label, 15f), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                    addView(ui.linkButton("Forget") { m.forget(key); render() }.apply { setTextColor(Palette.BAD) })
+                })
+            }
+            val add = ui.input("e.g. the Ducks means Oregon Ducks")
+            addView(add, ui.lp(top = 8))
+            addView(ui.secondaryButton("Remember this") {
+                val t = add.text.toString().trim()
+                val svc = CinemaAccessibilityService.instance
+                if (t.isNotEmpty() && svc != null) scope.launch(Dispatchers.Default) {
+                    svc.router.handleText("remember that $t"); runOnUiThread { render() }
+                }
+            }, ui.lp(top = 8))
+            m.watched().take(5).takeIf { it.isNotEmpty() }?.let { w ->
+                addView(ui.text("Recently watched: " + w.joinToString(", ") { it.optString("title") }, 13f, Palette.MUTED), ui.lp(top = 10))
+            }
+        }
+
         if (!remote) section(this, "Try a command") {
             val cmd = ui.input("e.g. play iron man 2008")
             addView(cmd)
@@ -539,13 +564,18 @@ class MainActivity : Activity() {
             val key = ui.input(if (prefs.llmApiKey.isBlank()) "Bonsai2 API key" else "Bonsai2 API key (set — type to replace)", password = true)
             label(this, "Speech to text"); addView(stt)
             label(this, "Talk-back voice"); addView(tts)
-            if (!remote) { label(this, "Command understanding (LLM)"); addView(url); addView(key, ui.lp(top = 8)) }
+            val tmdb = ui.input(if (prefs.tmdbKey.isBlank()) "TMDB key (optional, themoviedb.org)" else "TMDB key (set — type to replace)", password = true)
+            if (!remote) {
+                label(this, "Command understanding (LLM)"); addView(url); addView(key, ui.lp(top = 8))
+                label(this, "Title lookups (TMDB, free key)"); addView(tmdb)
+            }
             addView(ui.secondaryButton("Save") {
                 prefs.sttBaseUrl = stt.text.toString(); prefs.ttsBaseUrl = tts.text.toString()
                 if (!remote) {
                     prefs.llmBaseUrl = url.text.toString()
                     if (key.text.isNotBlank()) prefs.llmApiKey = key.text.toString()
-                    key.setText("")
+                    if (tmdb.text.isNotBlank()) prefs.tmdbKey = tmdb.text.toString()
+                    key.setText(""); tmdb.setText("")
                 }
                 toast("Saved")
             }, ui.lp(top = 12))
