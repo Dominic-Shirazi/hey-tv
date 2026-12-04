@@ -11,7 +11,7 @@ import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
 
-enum class Icon { BACK, PAUSE, PLAY, SOURCE, NEXT, SEND, MIC, GEAR, TV, PLUS }
+enum class Icon { BACK, PAUSE, PLAY, SOURCE, NEXT, SEND, MIC, GEAR, TV, PLUS, UP, DOWN, LEFT, RIGHT, HOME }
 
 class IconDrawable(private val icon: Icon, color: Int, private val sizePx: Int) : Drawable() {
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -39,10 +39,11 @@ class IconDrawable(private val icon: Icon, color: Int, private val sizePx: Int) 
                 c.drawRoundRect(RectF(14f, 5f, 18f, 19f), 1.5f, 1.5f, fill)
             }
             Icon.PLAY -> c.drawPath(Path().apply { moveTo(8f, 5f); lineTo(19f, 12f); lineTo(8f, 19f); close() }, fill.also { it.strokeJoin = Paint.Join.ROUND })
-            Icon.SOURCE -> {
-                c.drawArc(RectF(5f, 5f, 19f, 19f), -60f, 290f, false, stroke)
-                c.drawPath(Path().apply { moveTo(19.5f, 3.5f); lineTo(19.5f, 8.5f); lineTo(14.5f, 8.5f) }, stroke)
-            }
+            Icon.SOURCE -> c.drawPath(Path().apply {
+                // Swap arrows: "use a different source".
+                moveTo(4f, 8f); lineTo(19f, 8f); moveTo(15.5f, 4.5f); lineTo(19f, 8f); lineTo(15.5f, 11.5f)
+                moveTo(20f, 16f); lineTo(5f, 16f); moveTo(8.5f, 12.5f); lineTo(5f, 16f); lineTo(8.5f, 19.5f)
+            }, stroke)
             Icon.NEXT -> {
                 c.drawPath(Path().apply { moveTo(5f, 5f); lineTo(15f, 12f); lineTo(5f, 19f); close() }, fill)
                 c.drawRoundRect(RectF(16f, 5f, 19f, 19f), 1.2f, 1.2f, fill)
@@ -68,6 +69,14 @@ class IconDrawable(private val icon: Icon, color: Int, private val sizePx: Int) 
                 c.drawRoundRect(RectF(3f, 5f, 21f, 17f), 2.5f, 2.5f, stroke)
                 c.drawLine(8f, 20.5f, 16f, 20.5f, stroke)
             }
+            Icon.UP -> { stroke.strokeWidth = 2.6f; c.drawPath(Path().apply { moveTo(6f, 15f); lineTo(12f, 9f); lineTo(18f, 15f) }, stroke) }
+            Icon.DOWN -> { stroke.strokeWidth = 2.6f; c.drawPath(Path().apply { moveTo(6f, 9f); lineTo(12f, 15f); lineTo(18f, 9f) }, stroke) }
+            Icon.LEFT -> { stroke.strokeWidth = 2.6f; c.drawPath(Path().apply { moveTo(15f, 6f); lineTo(9f, 12f); lineTo(15f, 18f) }, stroke) }
+            Icon.RIGHT -> { stroke.strokeWidth = 2.6f; c.drawPath(Path().apply { moveTo(9f, 6f); lineTo(15f, 12f); lineTo(9f, 18f) }, stroke) }
+            Icon.HOME -> c.drawPath(Path().apply {
+                moveTo(4f, 11f); lineTo(12f, 4f); lineTo(20f, 11f)
+                moveTo(6.5f, 9.5f); lineTo(6.5f, 20f); lineTo(17.5f, 20f); lineTo(17.5f, 9.5f)
+            }, stroke)
             Icon.PLUS -> { c.drawLine(12f, 5f, 12f, 19f, stroke); c.drawLine(5f, 12f, 19f, 12f, stroke) }
         }
         c.restore()

@@ -201,25 +201,25 @@ class Ui(val ctx: Context) {
 }
 
 /** The big round talk button; [setState] switches label/colours and pulses while listening. */
-class MicButton(ctx: Context, private val ui: Ui, onClick: () -> Unit) : FrameLayout(ctx) {
+class MicButton(ctx: Context, private val ui: Ui, sizeDp: Int = 168, onClick: () -> Unit) : FrameLayout(ctx) {
     private val ring = View(ctx)
     private val face = android.widget.ImageView(ctx)
     private var pulse: ObjectAnimator? = null
 
     init {
-        val size = ui.dp(168)
+        val size = ui.dp(sizeDp)
         ring.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x335B8CFF) }
         addView(ring, LayoutParams(size, size, Gravity.CENTER))
         face.apply {
-            setImageDrawable(IconDrawable(Icon.MIC, Color.WHITE, ui.dp(54)))
+            setImageDrawable(IconDrawable(Icon.MIC, Color.WHITE, ui.dp(sizeDp * 0.32f)))
             scaleType = android.widget.ImageView.ScaleType.CENTER
             isFocusable = true; isClickable = true
             contentDescription = "Talk"
             setOnClickListener { onClick() }
         }
-        addView(face, LayoutParams(ui.dp(132), ui.dp(132), Gravity.CENTER))
+        addView(face, LayoutParams(ui.dp(sizeDp * 0.79f), ui.dp(sizeDp * 0.79f), Gravity.CENTER))
         setState(listening = false, busy = false)
-        layoutParams = ViewGroup.LayoutParams(MATCH_PARENT, size)
+        layoutParams = ViewGroup.LayoutParams(size, size)
     }
 
     fun setState(listening: Boolean, busy: Boolean) {
@@ -242,5 +242,29 @@ class MicButton(ctx: Context, private val ui: Ui, onClick: () -> Unit) : FrameLa
             ring.alpha = 1f
             ring.animate().scaleX(0.9f).scaleY(0.9f).setDuration(300).start()
         }
+    }
+}
+
+/** A round TV-remote D-pad: four arrows around an OK button. [onKey] gets up/down/left/right/select. */
+class DPad(ctx: Context, ui: Ui, sizeDp: Int = 236, onKey: (String) -> Unit) : FrameLayout(ctx) {
+    init {
+        val size = ui.dp(sizeDp)
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Palette.SURFACE); setStroke(ui.dp(1), Palette.LINE) }
+        val arrow = ui.dp(sizeDp * 0.3f)
+        fun add(icon: Icon, key: String, g: Int) = addView(ui.iconButton(icon, Color.TRANSPARENT, sizeDp * 0.15f, sizeDp * 0.14f, key) { onKey(key) },
+            LayoutParams(arrow, arrow, g))
+        add(Icon.UP, "up", Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+        add(Icon.DOWN, "down", Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        add(Icon.LEFT, "left", Gravity.START or Gravity.CENTER_VERTICAL)
+        add(Icon.RIGHT, "right", Gravity.END or Gravity.CENTER_VERTICAL)
+        val ok = ui.dp(sizeDp * 0.38f)
+        addView(TextView(ctx).apply {
+            text = "OK"; textSize = 18f; gravity = Gravity.CENTER; setTextColor(Palette.TEXT)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            background = ui.pressable(Palette.SURFACE_2, sizeDp * 0.19f)
+            isFocusable = true; isClickable = true; contentDescription = "OK"
+            setOnClickListener { onKey("select") }
+        }, LayoutParams(ok, ok, Gravity.CENTER))
+        layoutParams = ViewGroup.LayoutParams(size, size)
     }
 }

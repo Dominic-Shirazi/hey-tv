@@ -89,6 +89,10 @@ class RemoteClient(val target: Target) : CommandSink {
 
     fun status(): JSONObject = get(target, "/status", 4000)
 
+    /** D-pad press: up/down/left/right/select/back/home. */
+    fun key(k: String): Boolean = runCatching { post(target, "/key", JSONObject().put("key", k), 3000).optBoolean("ok") }
+        .onFailure { HeyLog.w("remote: key $k failed", it) }.getOrDefault(false)
+
     private fun unreachable(e: Throwable): CommandResult {
         HeyLog.w("remote: ${target.name} unreachable", e)
         val auth = e.message?.contains("HTTP 401") == true

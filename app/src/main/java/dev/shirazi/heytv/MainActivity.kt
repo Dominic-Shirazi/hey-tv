@@ -41,6 +41,7 @@ import dev.shirazi.heytv.remote.Browser
 import dev.shirazi.heytv.remote.RemoteClient
 import dev.shirazi.heytv.remote.Target
 import dev.shirazi.heytv.remote.Targets
+import dev.shirazi.heytv.ui.DPad
 import dev.shirazi.heytv.ui.Icon
 import dev.shirazi.heytv.ui.MicButton
 import dev.shirazi.heytv.ui.Palette
@@ -184,17 +185,27 @@ class MainActivity : Activity() {
         })
         renderNowPlaying(null)
 
-        mic = MicButton(this@MainActivity, ui) { onTalk() }.also { addView(it, ui.lp(top = 28)) }
-        micLabel = ui.text("", 15f, Palette.MUTED).apply { gravity = Gravity.CENTER }.also { addView(it, ui.lp(top = 10, bottom = 26)) }
+        // Remote layout: D-pad, then Back / talk / Home, then the playback row.
+        addView(ui.row(Gravity.CENTER).apply {
+            addView(DPad(this@MainActivity, ui) { k -> sendKey(k) })
+        }, ui.lp(top = 24))
+
+        addView(ui.row(Gravity.CENTER).apply {
+            addView(ui.iconButton(Icon.BACK, Palette.SURFACE_2, 30, 24, "Back") { sendKey("back") }, LinearLayout.LayoutParams(ui.dp(60), ui.dp(60)))
+            mic = MicButton(this@MainActivity, ui, 104) { onTalk() }.also {
+                addView(it, LinearLayout.LayoutParams(ui.dp(104), ui.dp(104)).apply { leftMargin = ui.dp(36); rightMargin = ui.dp(36) })
+            }
+            addView(ui.iconButton(Icon.HOME, Palette.SURFACE_2, 30, 24, "Home") { sendKey("home") }, LinearLayout.LayoutParams(ui.dp(60), ui.dp(60)))
+        }, ui.lp(top = 22))
+        micLabel = ui.text("", 14f, Palette.MUTED).apply { gravity = Gravity.CENTER }.also { addView(it, ui.lp(top = 6, bottom = 22)) }
         updateMic()
 
         addView(ui.row(Gravity.CENTER).apply {
             fun add(v: View) = addView(v, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            add(ui.roundControl(Icon.BACK, "Back") { sendText("back") })
             add(ui.roundControl(Icon.PAUSE, "Pause") { sendText("pause") })
             add(ui.roundControl(Icon.PLAY, "Play") { sendText("resume") })
             add(ui.roundControl(Icon.SOURCE, "New source") { sendText("next source") })
-            add(ui.roundControl(Icon.NEXT, "Next ep.") { sendText("next episode") })
+            add(ui.roundControl(Icon.NEXT, "Next episode") { sendText("next episode") })
         })
 
         val input = ui.input("Type a command, e.g. play severance s2e3")
@@ -365,6 +376,15 @@ class MainActivity : Activity() {
             d.window?.setLayout((resources.displayMetrics.widthPixels * 0.9).toInt(), WRAP_CONTENT)
             d.show()
             code.requestFocus()
+        }
+    }
+
+    /** D-pad presses go straight to the TV (no talk-back, no command queue). */
+    private fun sendKey(k: String) {
+        val t = Targets.selected(prefs) ?: run { showAddTv(); return }
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { RemoteClient(t).key(k) }
+            if (!ok) nowSub?.text = "Couldn't press $k on ${t.name}"
         }
     }
 

@@ -3,6 +3,7 @@
 //     -> claude mcp add --transport http heytv http://<phone>:8765/mcp --header "Authorization: Bearer <token>"
 //   * Plain REST for scripts and the Fold remote: POST /command {"text": "..."}, GET /screen,
 //     GET /status, GET /log, POST /config.
+//   * POST /key {"key": up|down|left|right|select|back|home}: a remote's D-pad.
 //   * Pairing (no token): POST /pair/request shows a 4-digit code on this screen, POST /pair/confirm
 //     {"code"} returns the token. GET /health also says this device's name and role.
 //   * Voice: POST /voice/start | /voice/stop | /voice/talk (capture without the wake word),
@@ -93,6 +94,12 @@ class ControlServer(
                 json(Response.Status.OK, JSONObject().put("ok", r.ok).put("message", r.message)
                     .put("speech", r.speech).put("expect_reply", r.expectReply)
                     .put("intent", r.intent?.toJson()))
+            }
+            path == "/key" && s.method == Method.POST -> {
+                // Remote D-pad: up/down/left/right/select/back/home. Not queued behind commands.
+                val key = JSONObject(readBody(s)).optString("key")
+                val ok = dev.shirazi.heytv.driver.CinemaAccessibilityService.instance?.navKey(key) ?: false
+                json(Response.Status.OK, JSONObject().put("ok", ok))
             }
             path == "/parse" && s.method == Method.POST -> {
                 // The parsed intent (open/last show filled in) plus what to say while it runs.

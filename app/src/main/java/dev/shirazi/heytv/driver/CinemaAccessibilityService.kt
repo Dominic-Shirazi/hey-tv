@@ -23,6 +23,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import dev.shirazi.heytv.command.CommandRouter
 import dev.shirazi.heytv.remote.Announcer
@@ -111,6 +112,59 @@ class CinemaAccessibilityService : AccessibilityService() {
     private fun hidePairingCodeNow() {
         pairView?.let { v -> runCatching { getSystemService(WindowManager::class.java).removeView(v) } }
         pairView = null
+    }
+
+    /**
+     * A remote's D-pad. Android 13+ lets an accessibility service press D-pad keys directly. Older
+     * boxes (Shield: Android 11) can't, so the highlight is moved by focusing the nearest
+     * focusable item in that direction, and OK clicks the focused item.
+     */
+    fun navKey(key: String): Boolean {
+        val sdk33 = android.os.Build.VERSION.SDK_INT >= 33
+        return when (key) {
+            "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
+            "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
+            "select" -> if (sdk33) performGlobalAction(GLOBAL_ACTION_DPAD_CENTER) else clickFocused()
+            "up", "down", "left", "right" -> if (sdk33) performGlobalAction(when (key) {
+                "up" -> GLOBAL_ACTION_DPAD_UP; "down" -> GLOBAL_ACTION_DPAD_DOWN
+                "left" -> GLOBAL_ACTION_DPAD_LEFT; else -> GLOBAL_ACTION_DPAD_RIGHT
+            }) else moveFocus(key)
+            else -> false
+        }
+    }
+
+    private fun clickFocused(): Boolean {
+        val f = rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
+        var n: AccessibilityNodeInfo? = f
+        while (n != null && !n.isClickable) n = n.parent
+        return (n ?: f).performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    }
+
+    private fun moveFocus(key: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val cur = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        // Nearest focusable item on that side. (AccessibilityNodeInfo.focusSearch skips and
+        // misroutes on CinemaHQ's Compose grid, so it isn't used.)
+        val all = ArrayList<AccessibilityNodeInfo>()
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 60) return
+            if (n.isFocusable && n.isVisibleToUser) all += n
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        walk(root, 0)
+        val from = android.graphics.Rect().also { r -> (cur ?: return all.firstOrNull()?.performAction(AccessibilityNodeInfo.ACTION_FOCUS) ?: false).getBoundsInScreen(r) }
+        val best = all.mapNotNull { n ->
+            val r = android.graphics.Rect().also { n.getBoundsInScreen(it) }
+            if (r == from || r.contains(from) || r.isEmpty) return@mapNotNull null
+            val dx = r.exactCenterX() - from.exactCenterX()
+            val dy = r.exactCenterY() - from.exactCenterY()
+            val (along, across) = when (key) {
+                "up" -> -dy to kotlin.math.abs(dx); "down" -> dy to kotlin.math.abs(dx)
+                "left" -> -dx to kotlin.math.abs(dy); else -> dx to kotlin.math.abs(dy)
+            }
+            if (along <= 4f) null else n to (along + across * 2f)
+        }.minByOrNull { it.second }?.first ?: return false
+        return best.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
