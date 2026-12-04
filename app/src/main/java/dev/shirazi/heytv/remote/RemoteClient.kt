@@ -122,8 +122,21 @@ class RemoteClient(val target: Target) : CommandSink {
 
         private fun get(t: Target, path: String, timeoutMs: Int) = request("GET", t.base + path, t.token, null, timeoutMs)
 
-        private fun request(method: String, url: String, token: String?, body: JSONObject?, timeoutMs: Int): JSONObject {
+        /**
+         * One retry on a dropped connection: when a Player restarts its server, Android can keep
+         * handing back the dead pooled socket ("unexpected end of stream"). Requests also ask for
+         * Connection: close so nothing stale is pooled in the first place.
+         */
+        private fun request(method: String, url: String, token: String?, body: JSONObject?, timeoutMs: Int): JSONObject =
+            try { request1(method, url, token, body, timeoutMs) }
+            catch (e: java.io.IOException) {
+                HeyLog.w("remote: $method $url failed (${e.message}); retrying once")
+                request1(method, url, token, body, timeoutMs)
+            }
+
+        private fun request1(method: String, url: String, token: String?, body: JSONObject?, timeoutMs: Int): JSONObject {
             val conn = URL(url).openConnection() as HttpURLConnection
+            conn.setRequestProperty("Connection", "close")
             try {
                 conn.requestMethod = method
                 conn.connectTimeout = 3000
