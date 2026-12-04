@@ -49,10 +49,12 @@ class VoiceService : Service() {
     @Volatile private var running = false
     @Volatile private var busy = false
     @Volatile private var talkRequested = false
+    @Volatile private var cancelRequested = false
     private var loop: Thread? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private val worker = Executors.newSingleThreadExecutor()
     private val verifier = Executors.newSingleThreadExecutor()
+    private val worker2 = Executors.newSingleThreadExecutor()
     @Volatile private var verify: Future<Boolean>? = null
     private var verifyAnnounced = false
     private var pendingEarcon = false
@@ -72,6 +74,7 @@ class VoiceService : Service() {
         when (intent?.action) {
             ACTION_STOP -> { stopSelf(); return START_NOT_STICKY }
             ACTION_TALK -> talkRequested = true
+            ACTION_CANCEL -> { cancelRequested = true; return START_STICKY }
         }
         if (!running) startListening()
         return START_STICKY
@@ -165,6 +168,24 @@ class VoiceService : Service() {
 
                 if (now - lastTuneCheck > 2000) { wake.retune(tuning()); lastTuneCheck = now }
 
+                if (cancelRequested) {
+                    cancelRequested = false
+                    talkRequested = false
+                    if (eos.phase != EndOfSpeechDetector.Phase.IDLE) {
+                        // Tapped again while listening: drop the capture.
+                        HeyLog.i("voice: capture cancelled")
+                        eos.reset(); wake.reset(); verify = null; restoreVolume()
+                        state = "listening"; updateNotification("Listening for \"hey tv\"")
+                        beep(ToneGenerator.TONE_PROP_NACK)
+                        continue
+                    }
+                    // Tapped while the command runs: stop it on the TV (or here, on a Player).
+                    if (busy) worker2.execute {
+                        val stopped = if (prefs.isRemote) Targets.selected(prefs)?.let { RemoteClient(it).cancel() } ?: false
+                            else CinemaAccessibilityService.instance?.router?.cancel() ?: false
+                        HeyLog.i("voice: cancel while working -> ${if (stopped) "stopped" else "nothing to stop"}")
+                    }
+                }
                 if (eos.phase == EndOfSpeechDetector.Phase.IDLE) {
                     if (busy) continue
                     // Don't let our own talk-back trigger the wake word; start fresh once it ends.
@@ -356,6 +377,7 @@ class VoiceService : Service() {
         const val ACTION_START = "dev.shirazi.heytv.voice.START"
         const val ACTION_STOP = "dev.shirazi.heytv.voice.STOP"
         const val ACTION_TALK = "dev.shirazi.heytv.voice.TALK"
+        const val ACTION_CANCEL = "dev.shirazi.heytv.voice.CANCEL"
         private const val CHANNEL = "voice"
         private const val NOTIF_ID = 7
         private const val VERIFY_SAMPLES = AudioConfig.SAMPLE_RATE_HZ * 18 / 10
@@ -397,6 +419,11 @@ class VoiceService : Service() {
                 injectQueue.add(c)
                 i += c.size
             }
+        }
+
+        /** Tapping the mic again: cancel the capture, or the command the TV is working on. */
+        fun cancel(ctx: Context) {
+            if (instance != null) ctx.startService(Intent(ctx, VoiceService::class.java).setAction(ACTION_CANCEL))
         }
 
         fun talk(ctx: Context) {

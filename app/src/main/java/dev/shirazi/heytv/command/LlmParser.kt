@@ -57,7 +57,7 @@ class LlmParser(private val prefs: Prefs) {
     companion object {
         private val SYSTEM = """
 You turn spoken TV-remote requests into JSON for a movie/TV streaming app. Reply with ONE JSON object only:
-{"action": "play|pause|resume|next_source|next_episode|channel|game|schedule|youtube|music|remember|forget|stop|back|unknown", "title": string|null, "year": int|null,
+{"action": "play|pause|resume|next_source|next_episode|channel|game|schedule|youtube|music|remember|forget|stop|cancel|back|unknown", "title": string|null, "year": int|null,
  "kind": "movie|tv"|null, "season": int|null, "episode": int|null, "reason": string|null}
 Rules:
 - "next_source" = the stream is bad: buffering, freezing, stuttering, won't load, wrong language, bad quality, "try another link".
@@ -76,6 +76,8 @@ Rules:
 - "play" is only for movies and TV shows.
 - "remember" = the person tells you something to keep (reason = the fact, e.g. "the ducks means Oregon"); "forget" = drop something (reason = what).
 - Use what you're told about the household: "the show we were watching" is the most recent show; favourites and nicknames apply.
+- "stop" = close what's playing ("close this", "turn it off"). If they also name something to put on next ("close this and go to Al Jazeera"), give that action instead: switching closes the old app anyway.
+- "cancel" = never mind / no thanks / stray sounds ("oh", "okay"): do nothing.
 - "pause"/"hold on" = pause; "resume"/"keep going"/"play" with no title = resume.
 Examples:
 "play iron man" -> {"action":"play","title":"Iron Man","year":2008,"kind":"movie","season":null,"episode":null,"reason":null}

@@ -51,7 +51,10 @@ class Tmdb(private val key: String) {
         if (hits.isEmpty()) return null
         val n = norm(title)
         val same = hits.filter { norm(it.title) == n }
-        val pool = same.ifEmpty { hits.filter { norm(it.title).startsWith(n) || n.startsWith(norm(it.title)) } }
+        // A partial match only counts when it covers most of the title ("oh" is not "Oh Yeah! Cartoons").
+        fun close(a: String, b: String) = (a.startsWith(b) || b.startsWith(a)) && minOf(a.length, b.length) >= 4 &&
+            minOf(a.length, b.length).toDouble() / maxOf(a.length, b.length) >= 0.6
+        val pool = same.ifEmpty { hits.filter { close(norm(it.title), n) } }
         if (pool.isEmpty()) return null
         val pick = if (year != null) pool.minByOrNull { kotlin.math.abs((it.year ?: 0) - year) } else pool.maxByOrNull { it.popularity }
         HeyLog.i("tmdb: \"$title\"${year?.let { " ($it)" } ?: ""} -> ${pick?.title} (${pick?.year}, ${pick?.kind}) of ${hits.size} hits")

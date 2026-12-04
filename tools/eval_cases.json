@@ -1,22 +1,182 @@
 [
-  {"text": "Grumpy Old Men", "expect": {"action": "play", "title": "Grumpy Old Men", "kind": "movie"}, "why": "Dad, 2026-12-03: a title said alone was 'didn't understand'"},
-  {"text": "grumpier old man", "expect": {"action": "play", "title": "Grumpier Old Men"}, "why": "the 1995 sequel is a real title; don't swap it for the first film"},
-  {"text": "Superman, the original", "expect": {"action": "play", "title": "Superman", "year": 1978}, "why": "Dad: searched the literal words"},
-  {"text": "play Superman the original", "expect": {"action": "play", "title": "Superman", "year": 1978}},
-  {"text": "my cousin Vinny", "expect": {"action": "play", "title": "My Cousin Vinny", "kind": "movie", "year": null}, "why": "LLM guessed 1994 (it's 1992): no year unless a version was asked for"},
-  {"text": "play severance", "expect": {"action": "play", "title": "Severance", "kind": "tv"}},
-  {"text": "play iron man 2008", "expect": {"action": "play", "title": "Iron Man", "year": 2008}},
-  {"text": "season two episode three", "expect": {"action": "play", "season": 2, "episode": 3}},
-  {"text": "next episode", "expect": {"action": "next_episode"}},
-  {"text": "it keeps buffering", "expect": {"action": "next_source"}},
-  {"text": "aljazeera", "expect": {"action": "channel", "title": "Al Jazeera"}},
-  {"text": "put on al jazeera", "expect": {"action": "channel"}},
-  {"text": "put the ducks game on", "expect": {"action": "game"}},
-  {"text": "when do the blazers play", "expect": {"action": "schedule", "title": "blazers"}},
-  {"text": "play some jazz music", "expect": {"action": "music", "title": "jazz"}},
-  {"text": "play dreams by fleetwood mac", "expect": {"action": "music", "reason": "song"}},
-  {"text": "search youtube for how to fix a leaky faucet", "expect": {"action": "youtube", "reason": "search"}},
-  {"text": "play lofi beats on youtube", "expect": {"action": "youtube", "reason": "play"}},
-  {"text": "remember that the ducks means Oregon Ducks", "expect": {"action": "remember"}},
-  {"text": "pause", "expect": {"action": "pause"}}
+  {
+    "text": "Grumpy Old Men",
+    "expect": {
+      "action": "play",
+      "title": "Grumpy Old Men",
+      "kind": "movie"
+    },
+    "why": "Dad, 2026-12-03: a title said alone was 'didn't understand'"
+  },
+  {
+    "text": "grumpier old man",
+    "expect": {
+      "action": "play",
+      "title": "Grumpier Old Men"
+    },
+    "why": "the 1995 sequel is a real title; don't swap it for the first film"
+  },
+  {
+    "text": "Superman, the original",
+    "expect": {
+      "action": "play",
+      "title": "Superman",
+      "year": 1978
+    },
+    "why": "Dad: searched the literal words"
+  },
+  {
+    "text": "play Superman the original",
+    "expect": {
+      "action": "play",
+      "title": "Superman",
+      "year": 1978
+    }
+  },
+  {
+    "text": "my cousin Vinny",
+    "expect": {
+      "action": "play",
+      "title": "My Cousin Vinny",
+      "kind": "movie",
+      "year": null
+    },
+    "why": "LLM guessed 1994 (it's 1992): no year unless a version was asked for"
+  },
+  {
+    "text": "play severance",
+    "expect": {
+      "action": "play",
+      "title": "Severance",
+      "kind": "tv"
+    }
+  },
+  {
+    "text": "play iron man 2008",
+    "expect": {
+      "action": "play",
+      "title": "Iron Man",
+      "year": 2008
+    }
+  },
+  {
+    "text": "season two episode three",
+    "expect": {
+      "action": "play",
+      "season": 2,
+      "episode": 3
+    }
+  },
+  {
+    "text": "next episode",
+    "expect": {
+      "action": "next_episode"
+    }
+  },
+  {
+    "text": "it keeps buffering",
+    "expect": {
+      "action": "next_source"
+    }
+  },
+  {
+    "text": "aljazeera",
+    "expect": {
+      "action": "channel",
+      "title": "Al Jazeera"
+    }
+  },
+  {
+    "text": "put on al jazeera",
+    "expect": {
+      "action": "channel"
+    }
+  },
+  {
+    "text": "put the ducks game on",
+    "expect": {
+      "action": "game"
+    }
+  },
+  {
+    "text": "when do the blazers play",
+    "expect": {
+      "action": "schedule",
+      "title": "blazers"
+    }
+  },
+  {
+    "text": "play some jazz music",
+    "expect": {
+      "action": "music",
+      "title": "jazz"
+    }
+  },
+  {
+    "text": "play dreams by fleetwood mac",
+    "expect": {
+      "action": "music",
+      "reason": "song"
+    }
+  },
+  {
+    "text": "search youtube for how to fix a leaky faucet",
+    "expect": {
+      "action": "youtube",
+      "reason": "search"
+    }
+  },
+  {
+    "text": "play lofi beats on youtube",
+    "expect": {
+      "action": "youtube",
+      "reason": "play"
+    }
+  },
+  {
+    "text": "remember that the ducks means Oregon Ducks",
+    "expect": {
+      "action": "remember"
+    }
+  },
+  {
+    "text": "pause",
+    "expect": {
+      "action": "pause"
+    }
+  },
+  {
+    "text": "Oh.",
+    "expect": {
+      "action": "cancel"
+    },
+    "why": "Screen 2026-12-03 23:31: a stray 'Oh' became 'Oh Yeah! Cartoons'"
+  },
+  {
+    "text": "Cancel.",
+    "expect": {
+      "action": "cancel"
+    },
+    "why": "after a question, 'cancel' pressed Back"
+  },
+  {
+    "text": "Close this and go back to Al Jazeera.",
+    "expect": {
+      "action": "channel"
+    },
+    "why": "Dad 23:27: the movie kept playing; Al Jazeera never started"
+  },
+  {
+    "text": "stop the movie",
+    "expect": {
+      "action": "stop"
+    }
+  },
+  {
+    "text": "Jurassic Park.",
+    "expect": {
+      "action": "play",
+      "title": "Jurassic Park"
+    }
+  }
 ]

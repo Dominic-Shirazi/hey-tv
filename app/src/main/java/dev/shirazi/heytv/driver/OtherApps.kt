@@ -65,23 +65,80 @@ class OtherApps(private val svc: AccessibilityService, private val prefs: Prefs)
         }
     }
 
+    /**
+     * Stops whatever media app is in front (and any left running in the background), except
+     * [keep]: pause, Home, then end its process (allowed once it's in the background). Switching
+     * apps used to leave the movie playing behind the new app, or even on top of it.
+     */
+    suspend fun closeCurrent(keep: String? = null) {
+        val fg = foreground()
+        if (fg == SPORTZX && keep != SPORTZX) leaveSportzPlayer()
+        if (fg != null && fg in MEDIA_APPS && fg != keep) {
+            HeyLog.i("closing $fg")
+            // Leave the video player first: Android won't end an app while its player is open,
+            // and some players ignore the pause key.
+            repeat(3) {
+                if (foreground() == fg && isAnyPlayer(nodes())) { svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK); delay(800) }
+            }
+            mediaKey(android.view.KeyEvent.KEYCODE_MEDIA_PAUSE)
+            svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+            delay(1200)
+        }
+        // Fully stop it (ADB force-stop, like "Force stop" in Settings); fall back to ending its
+        // background process, which Android allows only once nothing of it is showing.
+        val am = svc.getSystemService(android.app.ActivityManager::class.java)
+        if (fg != null && fg in MEDIA_APPS && fg != keep && dev.shirazi.heytv.util.SelfAdb.forceStop(svc, fg)) HeyLog.i("force-stopped $fg")
+        (MEDIA_APPS - setOfNotNull(keep)).forEach { pkg -> runCatching { am.killBackgroundProcesses(pkg) } }
+    }
+
+    private fun mediaKey(code: Int) {
+        val audio = svc.getSystemService(android.media.AudioManager::class.java)
+        audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code))
+        audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, code))
+    }
+
+    private fun liveNav(): AccessibilityNodeInfo? = nodes().firstOrNull { it.idIs2("navBarIcon-sensorsIcon") }?.let { it.clickableAncestor() ?: it }
+
+    /** React Native ids have no package prefix ("navBarIcon-sensorsIcon"). */
+    private fun AccessibilityNodeInfo.idIs2(id: String) = viewIdResourceName?.let { it == id || it.endsWith(":id/$id") || it.endsWith("/$id") } == true
+
+    private fun soundPlaying() = svc.getSystemService(android.media.AudioManager::class.java).isMusicActive
+
     // ------------------------------------------------------------------ Al Jazeera
 
     suspend fun alJazeeraLive(): String {
         if (!installed(ALJAZEERA)) throw DriverException("Al Jazeera isn't installed on this TV")
-        leaveSportzPlayer()
-        launch(ALJAZEERA)
-        val end = System.currentTimeMillis() + 15_000
-        while (System.currentTimeMillis() < end) {
-            val all = nodes()
-            all.firstOrNull { it.desc.equals("Watch Now", true) || it.txt.equals("Watch Now", true) }?.let {
-                click(it, "Al Jazeera Watch Now"); return "Al Jazeera live"
+        closeCurrent(keep = ALJAZEERA)
+        repeat(2) { attempt ->
+            launch(ALJAZEERA, force = attempt > 0)
+            val end = System.currentTimeMillis() + 15_000
+            // Wait for the home screen (only ever press things while Al Jazeera itself is in front).
+            while (System.currentTimeMillis() < end && !(foreground() == ALJAZEERA && nodes().any { it.idIs2("navBarIcon-sensorsIcon") || it.desc.equals("Watch Now", true) })) delay(500)
+            // The sidebar's Live ((·)) item is what reliably starts the channel (an ad, then live).
+            // It's a React Native TV app: depending on the box a click, a focus change or a tap is
+            // what it reacts to, so try those in turn, checking for sound after each.
+            val tries: List<suspend () -> Unit> = listOf(
+                // A real remote OK press on the focused Live item (needs HeyTV's own ADB on Android 11).
+                // Real remote keys (HeyTV's own ADB): the app keeps its own highlight, which starts
+                // on Watch Now, so Left -> sidebar, Down -> Live ((·)), OK.
+                { if (dev.shirazi.heytv.util.SelfAdb.shell(svc, "input keyevent 21; sleep 0.6; input keyevent 20; sleep 0.6; input keyevent 23") != null)
+                    HeyLog.i("keys Left, Down, OK -> 'Al Jazeera Live'") },
+                { liveNav()?.let { click(it, "Al Jazeera Live") } },
+                { liveNav()?.let { it.performAction(AccessibilityNodeInfo.ACTION_FOCUS); HeyLog.i("focus 'Al Jazeera Live'") } },
+                { liveNav()?.let { val r = it.rect; tap(r.exactCenterX(), r.exactCenterY()); HeyLog.i("tap 'Al Jazeera Live'") } },
+                { nodes().firstOrNull { it.desc.equals("Watch Now", true) || it.txt.equals("Watch Now", true) }?.let { click(it, "Al Jazeera Watch Now") } },
+            )
+            for (t in tries) {
+                if (foreground() != ALJAZEERA) break
+                t()
+                val until = System.currentTimeMillis() + 6000
+                while (System.currentTimeMillis() < until) { if (soundPlaying()) return "Al Jazeera live"; delay(400) }
             }
-            delay(500)
+
+            HeyLog.w("Al Jazeera isn't playing yet (attempt ${attempt + 1}; in front: ${foreground()})")
+            if (foreground() != ALJAZEERA) closeCurrent(keep = ALJAZEERA)
         }
-        // Already in the full-screen player (the app resumes where it was): fine.
-        if (foreground() == ALJAZEERA) return "Al Jazeera (already playing)"
-        throw DriverException("Al Jazeera didn't show its Watch Now button")
+        throw DriverException("Al Jazeera didn't start playing")
     }
 
     // ------------------------------------------------------------------ YouTube (Android TV app)
@@ -94,7 +151,7 @@ class OtherApps(private val svc: AccessibilityService, private val prefs: Prefs)
      */
     suspend fun youtube(query: String, play: Boolean, playlists: Boolean = false): String {
         if (!installed(YOUTUBE_TV)) throw DriverException("YouTube isn't installed on this TV")
-        leaveSportzPlayer()
+        closeCurrent(keep = YOUTUBE_TV)
         val url = "https://www.youtube.com/results?search_query=" + java.net.URLEncoder.encode(query, "UTF-8") +
             if (playlists) "&sp=EgIQAw%3D%3D" else ""
         svc.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).setPackage(YOUTUBE_TV).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -128,7 +185,7 @@ class OtherApps(private val svc: AccessibilityService, private val prefs: Prefs)
         if (!installed(SPORTZX)) throw DriverException("SportzX isn't installed on this TV")
         lastGame = game
         triedStreams.clear()
-        leaveSportzPlayer()
+        closeCurrent(keep = SPORTZX)
         openEvents()
         val card = findCard(game) ?: throw DriverException("SportzX doesn't list ${game.team.displayName} vs ${game.opponent}")
         lastCardText = card.second
@@ -209,6 +266,10 @@ class OtherApps(private val svc: AccessibilityService, private val prefs: Prefs)
         prefs.recordProvider("sx:$title", -0.5f)
         throw DriverException("stream $title didn't start")
     }
+
+    /** Any app's video player on screen (ExoPlayer and friends). */
+    private fun isAnyPlayer(all: List<AccessibilityNodeInfo>) =
+        all.any { n -> n.viewIdResourceName?.let { it.contains("exo_") || it.contains("player", true) || it.contains("video", true) } == true }
 
     private fun isPlayer(all: List<AccessibilityNodeInfo>) =
         all.any { n -> n.viewIdResourceName?.let { it.contains("exo_") || it.contains("player", true) || it.contains("video", true) } == true } &&
@@ -292,6 +353,9 @@ class OtherApps(private val svc: AccessibilityService, private val prefs: Prefs)
         const val ALJAZEERA = "net.aljazeera.english"
         const val SPORTZX = "com.sportzx.live"
         const val YOUTUBE_TV = "com.google.android.youtube.tv"
+        const val CINEMAHQ = "com.app.mlounge"
+        /** Apps that play video/audio; at most one should be running. */
+        val MEDIA_APPS = setOf(CINEMAHQ, SPORTZX, ALJAZEERA, YOUTUBE_TV, "com.google.android.youtube.tvmusic")
         private val FILLER = setOf("the", "vs", "and", "fc", "state", "university", "college", "nba", "nfl", "nhl", "mlb", "ncaa", "ncaaf", "ncaab", "live")
     }
 }

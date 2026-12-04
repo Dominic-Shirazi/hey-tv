@@ -84,6 +84,7 @@ class MainActivity : Activity() {
     private var found: List<Browser.Found> = emptyList()
     private var addDialogList: LinearLayout? = null
     private var addDialog: Dialog? = null
+    @Volatile private var commandRunning = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -203,6 +204,7 @@ class MainActivity : Activity() {
 
         addView(ui.row(Gravity.CENTER).apply {
             fun add(v: View) = addView(v, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            add(ui.roundControl(Icon.STOP, "Stop") { sendText("stop") })
             add(ui.roundControl(Icon.PAUSE, "Pause") { sendText("pause") })
             add(ui.roundControl(Icon.PLAY, "Play") { sendText("resume") })
             add(ui.roundControl(Icon.SOURCE, "New source") { sendText("next source") })
@@ -280,11 +282,11 @@ class MainActivity : Activity() {
     private fun updateMic() {
         val st = VoiceService.state
         val listening = st == "capturing"
-        val busy = st == "transcribing" || st == "executing"
+        val busy = st == "transcribing" || st == "executing" || commandRunning
         mic?.setState(listening, busy)
         micLabel?.text = when {
-            listening -> "Listening…"
-            busy -> "Working on it…"
+            listening -> "Listening… (tap to cancel)"
+            busy || commandRunning -> "Working on it… (tap to cancel)"
             Speaker.speaking -> "Speaking…"
             st == "listening" -> "Say \"Hey TV\" — or tap to talk"
             st.startsWith("error") -> "Microphone problem: ${st.removePrefix("error: ")}"
@@ -294,6 +296,14 @@ class MainActivity : Activity() {
 
     private fun onTalk() {
         if (!haveMic()) { askMic(); return }
+        // Tap again while it's listening or working = cancel.
+        val st = VoiceService.state
+        if (st == "capturing" || st == "transcribing" || st == "executing" || commandRunning) {
+            VoiceService.cancel(this)
+            Targets.selected(prefs)?.let { t -> if (commandRunning) scope.launch(Dispatchers.IO) { RemoteClient(t).cancel() } }
+            micLabel?.text = "Cancelled"
+            return
+        }
         if (Targets.selected(prefs) == null) { showAddTv(); return }
         VoiceService.talk(this)
     }
@@ -410,8 +420,9 @@ class MainActivity : Activity() {
     private fun run(t: Target, block: suspend (RemoteClient, (String) -> Unit) -> CommandResult) {
         val speaker = Speaker.get(this)
         nowSub?.text = "Working on it…"
+        commandRunning = true
         scope.launch {
-            val r = withContext(Dispatchers.IO) { block(RemoteClient(t)) { ack -> speaker.say(ack) } }
+            val r = try { withContext(Dispatchers.IO) { block(RemoteClient(t)) { ack -> speaker.say(ack) } } } finally { commandRunning = false }
             HeyLog.i("result: ${if (r.ok) "OK" else "FAIL"} ${r.message}")
             r.speech?.let { sp -> speaker.say(sp) { if (r.expectReply && haveMic()) VoiceService.talk(this@MainActivity) } }
             if (!r.ok && r.speech == null) toast(r.message)

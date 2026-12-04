@@ -18,6 +18,8 @@ enum class Action {
     YOUTUBE,
     /** Music through YouTube: title = artist / song / genre. reason "song" = one specific song. */
     MUSIC,
+    /** "cancel" / "never mind": do nothing. */
+    CANCEL,
     /** "remember that ..." (reason = the fact) — household memory. */
     REMEMBER,
     /** "forget ..." (reason = what). */
@@ -74,7 +76,8 @@ object RegexParser {
     private val NEXT = Regex("(?i)\\b(new|next|another|different|other|switch|change)\\s+(source|link|stream|server)\\b|buffer|freez|stutter|lag+ing|keeps? (stopping|loading|pausing)|not (working|loading|playing)|won'?t (play|load)|spinning")
     private val PAUSE = Regex("(?i)^(pause|hold on|wait|stop for a (sec|second|minute))\\b")
     private val RESUME = Regex("(?i)^(resume|play|unpause|continue|keep (going|playing)|go)$")
-    private val STOP = Regex("(?i)^(stop|stop (it|playing|playback)|close (it|the movie)|exit)$")
+    private val STOP = Regex("(?i)^(stop|stop (it|this|that|playing|playback|the movie|the show)|close (it|this|that|the movie|the show|the app)|exit|turn (it|this) off|shut (it|this) off)$")
+    private val CANCEL = Regex("(?i)^(cancel|never ?mind|forget it|nothing|no thanks|nope)$")
     private val BACK = Regex("(?i)^(go )?back$")
     private val PLAY = Regex("(?i)^(?:play|watch|put on|start)\\s+(?:the )?(?:(movie|film|show|series|tv show)\\s+)?(.+?)(?:\\s+\\(?((?:19|20)\\d{2})\\)?)?(?:\\s+(movie|film|show|series))?$")
     private val SE = Regex("(?i),?\\s*\\bseason\\s+(\\d+)\\s*(?:,?\\s*(?:and\\s+)?episode\\s+(\\d+))?|\\bs(\\d+)\\s*e(\\d+)\\b")
@@ -131,6 +134,7 @@ object RegexParser {
         if (PAUSE.containsMatchIn(t)) return TvIntent(Action.PAUSE)
         if (RESUME.matches(t)) return TvIntent(Action.RESUME)
         if (STOP.matches(t)) return TvIntent(Action.STOP)
+        if (CANCEL.matches(t)) return TvIntent(Action.CANCEL)
         if (BACK.matches(t)) return TvIntent(Action.BACK)
         val m = PLAY.matchEntire(t) ?: return null
         var title = m.groupValues[2].trim()

@@ -20,6 +20,7 @@ import dev.shirazi.heytv.sports.Verdict
 import dev.shirazi.heytv.util.HeyLog
 import dev.shirazi.heytv.util.Prefs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -73,7 +74,7 @@ class CommandRouter(
         // Nothing understood it. A few words with no question in them is most likely a title said
         // on its own ("Grumpy Old Men"): try to play it rather than give up.
         val t = text.trim().trimEnd('.', '!', '?')
-        if (t.split(Regex("\\s+")).size in 1..6 && !t.contains(Regex("(?i)^(what|why|how|who|when|where|is|are|can|do|does)\\b")))
+        if (t.lowercase() !in NOT_A_TITLE && t.length >= 3 && t.split(Regex("\\s+")).size in 1..6 && !t.contains(Regex("(?i)^(what|why|how|who|when|where|is|are|can|do|does)\\b")))
             return TvIntent(Action.PLAY, title = t, source = "bare-title")
         return smart ?: TvIntent(Action.UNKNOWN, reason = text)
     }
@@ -157,8 +158,30 @@ class CommandRouter(
         else -> null
     }
 
-    suspend fun execute(intent: TvIntent): CommandResult = try {
-        executeUnsafe(intent)
+    /** The command running now, so a remote's "cancel" (tapping the mic again) can stop it. */
+    @Volatile private var running: kotlinx.coroutines.Job? = null
+
+    /** Stops the command in progress (if any). Returns true if there was one. */
+    fun cancel(): Boolean = running?.let { if (it.isActive) { HeyLog.i("command cancelled"); it.cancel(); true } else false } ?: false
+
+    suspend fun execute(intent: TvIntent): CommandResult {
+        // "cancel" / "stop" don't wait their turn behind the command they're meant to stop.
+        if (intent.action == Action.CANCEL) {
+            val stopped = cancel()
+            return CommandResult(true, if (stopped) "Cancelled" else "Okay", intent, speech = if (stopped) "Okay, cancelled." else "Okay.")
+        }
+        if (intent.action == Action.STOP) cancel()
+        return executeCancellable(intent)
+    }
+
+    private suspend fun executeCancellable(intent: TvIntent): CommandResult = try {
+        kotlinx.coroutines.coroutineScope {
+            val job = async { executeUnsafe(intent) }
+            running = job
+            try { job.await() } finally { if (running === job) running = null }
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        CommandResult(false, "Cancelled", intent, speech = "Okay, cancelled.")
     } catch (e: NeedEpisodeException) {
         val n = e.seasons.size
         val q = if (n > 1) "${e.show} has $n seasons. Which season and episode?" else "Which episode of ${e.show}?"
@@ -194,7 +217,7 @@ class CommandRouter(
             Action.PLAY -> {
                 val title = intent.title ?: return@locked CommandResult(false, "play needs a title", intent,
                     speech = "Which show?")
-                apps?.leaveSportzPlayer()
+                apps?.closeCurrent(keep = OtherApps.CINEMAHQ)
                 if (apps != null && intent.kind == null && intent.year == null && intent.season == null) {
                     // "play fleetwood mac": nothing in CinemaHQ by that name -> it's probably music.
                     try { return@locked CommandResult(true, driver.play(title, null, null, null, null), intent) }
@@ -280,7 +303,9 @@ class CommandRouter(
             }
             Action.NEXT_EPISODE -> CommandResult(true, driver.nextEpisode(), intent)
                 .also { driver.currentShow?.let { sh -> memory?.recordWatched(sh, "tv", null, driver.currentSeason, driver.currentEpisode) } }
-            Action.STOP -> { driver.back(); CommandResult(true, "Stopped", intent) }
+            // "stop" / "close this" / "turn it off": end whatever is playing, back to the home screen.
+            Action.STOP -> { apps?.closeCurrent() ?: driver.back(); CommandResult(true, "Stopped", intent) }
+            Action.CANCEL -> CommandResult(true, "Okay", intent, speech = "Okay.")
             Action.BACK -> { driver.back(); CommandResult(true, "Back", intent) }
             Action.UNKNOWN -> CommandResult(false, "Didn't understand: ${intent.reason}", intent,
                 speech = "Sorry, I didn't catch that.")
@@ -306,6 +331,9 @@ class CommandRouter(
 
     companion object {
         /** Fixed phrases worth caching on the phone at startup. */
+        /** Things people say that are never a title ("Oh.", "Okay."). */
+        private val NOT_A_TITLE = setOf("oh", "ok", "okay", "yes", "yeah", "no", "nope", "um", "uh", "hmm", "thanks", "thank you",
+            "never mind", "nevermind", "cancel", "nothing", "what", "huh", "sorry", "wait", "hello", "hi", "hey")
         private val ALIAS_RES = listOf(
             Regex("(?i)^(?:when (?:i|we|dad|he|she) says? )(.+?),? (?:i|we|he|she) means? (.+)$"),
             Regex("(?i)^by (.+?),? (?:i|we|he|she) means? (.+)$"),

@@ -131,11 +131,17 @@ class CinemaAccessibilityService : AccessibilityService() {
         return when (key) {
             "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
             "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
-            "select" -> if (sdk33) performGlobalAction(GLOBAL_ACTION_DPAD_CENTER) else clickFocused()
+            // Android 13+: real D-pad keys. Older boxes: real keys through HeyTV's own ADB when
+            // allowed, else emulate (focus the nearest item / click the focused one).
+            "select" -> if (sdk33) performGlobalAction(GLOBAL_ACTION_DPAD_CENTER)
+                else dev.shirazi.heytv.util.SelfAdb.key(this, android.view.KeyEvent.KEYCODE_DPAD_CENTER) || clickFocused()
             "up", "down", "left", "right" -> if (sdk33) performGlobalAction(when (key) {
                 "up" -> GLOBAL_ACTION_DPAD_UP; "down" -> GLOBAL_ACTION_DPAD_DOWN
                 "left" -> GLOBAL_ACTION_DPAD_LEFT; else -> GLOBAL_ACTION_DPAD_RIGHT
-            }) else moveFocus(key)
+            }) else dev.shirazi.heytv.util.SelfAdb.key(this, when (key) {
+                "up" -> android.view.KeyEvent.KEYCODE_DPAD_UP; "down" -> android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                "left" -> android.view.KeyEvent.KEYCODE_DPAD_LEFT; else -> android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+            }) || moveFocus(key)
             else -> false
         }
     }

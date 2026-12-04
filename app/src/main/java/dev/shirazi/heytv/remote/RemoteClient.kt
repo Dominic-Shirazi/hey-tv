@@ -94,6 +94,9 @@ class RemoteClient(val target: Target) : CommandSink {
         val a = get(target, "/hints", 4000).getJSONArray("hints"); (0 until a.length()).map { a.getString(it) }
     }.getOrDefault(emptyList())
 
+    /** Stops whatever the Player is in the middle of. */
+    fun cancel(): Boolean = runCatching { post(target, "/cancel", JSONObject(), 4000).optBoolean("cancelled") }.getOrDefault(false)
+
     /** D-pad press: up/down/left/right/select/back/home. */
     fun key(k: String): Boolean = runCatching { post(target, "/key", JSONObject().put("key", k), 3000).optBoolean("ok") }
         .onFailure { HeyLog.w("remote: key $k failed", it) }.getOrDefault(false)

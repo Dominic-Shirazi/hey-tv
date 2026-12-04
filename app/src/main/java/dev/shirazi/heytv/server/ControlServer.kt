@@ -103,6 +103,11 @@ class ControlServer(
                     .put("speech", r.speech).put("expect_reply", r.expectReply)
                     .put("intent", r.intent?.toJson()))
             }
+            // A remote tapped the mic again / said "cancel": stop the command in progress.
+            path == "/cancel" && s.method == Method.POST -> json(Response.Status.OK, JSONObject().put("cancelled", router.cancel()))
+            // Setup: makes the first own-ADB connection, so the TV's "Allow USB debugging?" prompt
+            // shows up now (accept with "Always allow") instead of in the middle of a command.
+            path == "/selfadb" -> json(Response.Status.OK, JSONObject().put("ok", dev.shirazi.heytv.util.SelfAdb.shell(context, "echo ok")?.trim() == "ok"))
             path == "/key" && s.method == Method.POST -> {
                 // Remote D-pad: up/down/left/right/select/back/home. Not queued behind commands.
                 val key = JSONObject(readBody(s)).optString("key")

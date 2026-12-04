@@ -11,7 +11,7 @@ import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
 
-enum class Icon { BACK, PAUSE, PLAY, SOURCE, NEXT, SEND, MIC, GEAR, TV, PLUS, UP, DOWN, LEFT, RIGHT, HOME }
+enum class Icon { BACK, PAUSE, PLAY, SOURCE, NEXT, SEND, MIC, GEAR, TV, PLUS, UP, DOWN, LEFT, RIGHT, HOME, STOP }
 
 class IconDrawable(private val icon: Icon, color: Int, private val sizePx: Int) : Drawable() {
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -77,6 +77,7 @@ class IconDrawable(private val icon: Icon, color: Int, private val sizePx: Int) 
                 moveTo(4f, 11f); lineTo(12f, 4f); lineTo(20f, 11f)
                 moveTo(6.5f, 9.5f); lineTo(6.5f, 20f); lineTo(17.5f, 20f); lineTo(17.5f, 9.5f)
             }, stroke)
+            Icon.STOP -> c.drawRoundRect(RectF(6.5f, 6.5f, 17.5f, 17.5f), 2f, 2f, fill)
             Icon.PLUS -> { c.drawLine(12f, 5f, 12f, 19f, stroke); c.drawLine(5f, 12f, 19f, 12f, stroke) }
         }
         c.restore()

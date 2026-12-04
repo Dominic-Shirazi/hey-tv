@@ -158,6 +158,9 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.nanohttpd)
+    // ADB client (mobile.dev, Apache-2.0): HeyTV connects to its own box's network ADB to press real
+    // remote keys and force-stop apps on Android < 13, where accessibility services can't.
+    implementation("dev.mobile:dadb:2.0.0")
     testImplementation(libs.junit)
     testImplementation("org.json:json:20240303")
 }
