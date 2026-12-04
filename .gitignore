@@ -12,3 +12,15 @@ app/src/main/assets/sherpa/kws/*.onnx
 app/src/main/assets/sherpa/kws/tokens.txt
 app/src/main/assets/sherpa/kws/SOURCE
 app/src/main/assets/sherpa/vad/
+
+# never publish
+.claude/
+.env
+.env.*
+*.jks
+*.keystore
+secrets.properties
+*.apk
+*.aab
+turns.jsonl
+memory.json

@@ -65,7 +65,7 @@ opens; providers that start in < 8 s get +0.25.
 ## Talk-back + TV episodes (M3)
 
 **Talk-back** goes through Voicebox on Head-PC (`POST {tts_base_url}/generate/stream`, profile "Coach").
-Voicebox listens on all interfaces: LAN `http://192.168.0.2:17493`, Tailscale `http://100.89.163.64:17493`,
+Voicebox listens on all interfaces: LAN `http://192.168.0.2:17493`, Tailscale `http://<head-pc-tailscale-ip>:17493`,
 emulator `http://10.0.2.2:17493`. Generation takes ~1.5-4 s per phrase; clips are cached on the phone by text
 (`cache/tts`, newest 200), and fixed phrases are pre-fetched at startup on a separate thread.
 
