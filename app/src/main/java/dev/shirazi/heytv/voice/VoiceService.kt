@@ -5,6 +5,8 @@
 // Whisper Unchained, then hand the text to the same CommandRouter the MCP/REST server uses.
 // "Talk" in the notification (or POST /voice/talk) starts a capture without the wake word.
 // POST /voice/inject feeds a WAV through the exact same path, for emulator testing.
+// On a Remote the heard text goes to the selected Player instead (RemoteClient), and the
+// acknowledgement, questions and failures are spoken here, next to the person.
 
 package dev.shirazi.heytv.voice
 
@@ -33,6 +35,9 @@ import dev.shirazi.heytv.util.HeyLog
 import dev.shirazi.heytv.util.Prefs
 import kotlinx.coroutines.runBlocking
 import dev.shirazi.heytv.command.CommandRouter
+import dev.shirazi.heytv.command.CommandSink
+import dev.shirazi.heytv.remote.RemoteClient
+import dev.shirazi.heytv.remote.Targets
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.LinkedBlockingQueue
@@ -263,12 +268,19 @@ class VoiceService : Service() {
                 lastHeard = text.orEmpty()
                 if (text.isNullOrBlank()) { beep(ToneGenerator.TONE_PROP_NACK); return@execute }
                 HeyLog.i("voice: heard \"$raw\" -> \"$text\" (STT $sttMs ms)")
-                val router = CinemaAccessibilityService.instance?.router
-                if (router == null) { HeyLog.w("voice: accessibility driver is off"); beep(ToneGenerator.TONE_PROP_NACK); return@execute }
+                val speaker = Speaker.get(this)
+                // A Remote sends the command to the Player it controls; a Player runs it here.
+                val sink: CommandSink? = if (prefs.isRemote) Targets.selected(prefs)?.let { RemoteClient(it) }
+                    else CinemaAccessibilityService.instance?.router
+                if (sink == null) {
+                    HeyLog.w(if (prefs.isRemote) "voice: no TV paired" else "voice: accessibility driver is off")
+                    if (prefs.isRemote) speaker.say("Pick a TV in the Hey TV app first.") { if (!it) beep(ToneGenerator.TONE_PROP_NACK) }
+                    else beep(ToneGenerator.TONE_PROP_NACK)
+                    return@execute
+                }
                 state = "executing"
                 updateNotification("\"$text\"")
-                val speaker = Speaker.get(this)
-                val r = runBlocking { router.handleText(text) { ack -> speaker.say(ack) } }
+                val r = runBlocking { sink.handleText(text) { ack -> speaker.say(ack) } }
                 lastResult = (if (r.ok) "OK " else "FAIL ") + r.message
                 HeyLog.i("voice: ${lastResult}")
                 val speech = r.speech
@@ -385,7 +397,9 @@ class VoiceService : Service() {
         }
 
         fun talk(ctx: Context) {
-            ctx.startService(Intent(ctx, VoiceService::class.java).setAction(ACTION_TALK))
+            val i = Intent(ctx, VoiceService::class.java).setAction(ACTION_TALK)
+            // Not running yet (a Remote's Talk button): start it as the foreground service it is.
+            if (instance == null) ctx.startForegroundService(i) else ctx.startService(i)
         }
     }
 }

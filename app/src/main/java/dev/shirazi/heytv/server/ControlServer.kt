@@ -3,6 +3,8 @@
 //     -> claude mcp add --transport http heytv http://<phone>:8765/mcp --header "Authorization: Bearer <token>"
 //   * Plain REST for scripts and the Fold remote: POST /command {"text": "..."}, GET /screen,
 //     GET /status, GET /log, POST /config.
+//   * Pairing (no token): POST /pair/request shows a 4-digit code on this screen, POST /pair/confirm
+//     {"code"} returns the token. GET /health also says this device's name and role.
 //   * Voice: POST /voice/start | /voice/stop | /voice/talk (capture without the wake word),
 //     POST /voice/inject (16 kHz mono 16-bit WAV body, played through the live wake/VAD/STT path).
 // Every route except GET /health needs "Authorization: Bearer <token>" (token shown in the app).
@@ -48,7 +50,29 @@ class ControlServer(
 
     private fun route(s: IHTTPSession): Response {
         val path = s.uri.trimEnd('/')
-        if (path == "/health") return json(Response.Status.OK, JSONObject().put("ok", true).put("version", BuildConfig.VERSION_NAME))
+        if (path == "/health") return json(Response.Status.OK, JSONObject().put("ok", true).put("version", BuildConfig.VERSION_NAME)
+            .put("name", prefs.displayName).put("role", prefs.role.ifBlank { Prefs.ROLE_PLAYER }))
+        // Pairing needs no token: the code shown on this device's screen is the proof.
+        if (path == "/pair/request" && s.method == Method.POST) {
+            val from = JSONObject(readBody(s)).optString("from").ifBlank { "a remote" }.take(40)
+            val code = Pairing.newCode()
+            HeyLog.i("pairing requested by $from")
+            dev.shirazi.heytv.driver.CinemaAccessibilityService.instance?.showPairingCode(code, from)
+                ?: HeyLog.w("pairing: accessibility service is off, code only in the log: $code")
+            return json(Response.Status.OK, JSONObject().put("ok", true).put("name", prefs.displayName))
+        }
+        if (path == "/pair/confirm" && s.method == Method.POST) {
+            val code = JSONObject(readBody(s)).optString("code")
+            return when (Pairing.check(code)) {
+                Pairing.Result.OK -> {
+                    dev.shirazi.heytv.driver.CinemaAccessibilityService.instance?.hidePairingCode()
+                    HeyLog.i("pairing: a remote paired")
+                    json(Response.Status.OK, JSONObject().put("token", prefs.serverToken).put("name", prefs.displayName))
+                }
+                Pairing.Result.WRONG -> json(Response.Status.FORBIDDEN, JSONObject().put("error", "wrong code"))
+                Pairing.Result.EXPIRED -> json(Response.Status.FORBIDDEN, JSONObject().put("error", "code expired or too many tries; ask for a new one"))
+            }
+        }
         val auth = s.headers["authorization"].orEmpty()
         if (auth != "Bearer ${prefs.serverToken}") {
             return json(Response.Status.UNAUTHORIZED, JSONObject().put("error", "missing or wrong bearer token"))
@@ -58,18 +82,26 @@ class ControlServer(
             path == "/mcp" -> json(Response.Status.METHOD_NOT_ALLOWED, JSONObject().put("error", "POST only (no SSE stream)"))
             path == "/command" && s.method == Method.POST -> {
                 val o = JSONObject(readBody(s))
-                val text = o.optString("text")
-                // Typed/remote commands (the Fold) get talk-back too unless "speak": false.
+                // Typed/scripted commands get talk-back here unless "speak": false (a paired Remote
+                // asks for that: it does the talking itself).
                 val speaker = if (o.optBoolean("speak", true)) Speaker.get(context) else null
-                val r = runBlocking { router.handleText(text) { ack -> speaker?.say(ack) } }
+                val r = runBlocking {
+                    o.optJSONObject("intent")?.let { i -> router.execute(TvIntent.fromJson(i, "remote")) }
+                        ?: router.handleText(o.optString("text")) { ack -> speaker?.say(ack) }
+                }
                 r.speech?.let { sp -> speaker?.say(sp) { if (r.expectReply && o.optBoolean("listen_reply", false)) VoiceService.talk(context) } }
                 json(Response.Status.OK, JSONObject().put("ok", r.ok).put("message", r.message)
                     .put("speech", r.speech).put("expect_reply", r.expectReply)
                     .put("intent", r.intent?.toJson()))
             }
             path == "/parse" && s.method == Method.POST -> {
-                val text = JSONObject(readBody(s)).optString("text")
-                json(Response.Status.OK, runBlocking { router.parse(text) }.toJson())
+                // The parsed intent (open/last show filled in) plus what to say while it runs.
+                // A Remote calls this first, speaks "ack", then sends the intent to /command.
+                val o = JSONObject(readBody(s))
+                val intent = o.optJSONObject("intent")?.let { TvIntent.fromJson(it, "remote") }
+                    ?: runBlocking { router.prepare(o.optString("text")) }
+                json(Response.Status.OK, intent.toJson().put("intent", intent.toJson())
+                    .put("ack", router.acknowledgement(intent) ?: JSONObject.NULL))
             }
             path == "/voice/inject" && s.method == Method.POST -> {
                 val wav = WavCodec.decodePcm16MonoWav(readBytes(s))
@@ -135,7 +167,11 @@ class ControlServer(
     }
 
     private fun status() = JSONObject().apply {
+        put("name", prefs.displayName)
         put("screen", driver.detectScreen().name)
+        put("current_show", driver.currentShow)
+        put("current_season", driver.currentSeason)
+        put("current_episode", driver.currentEpisode)
         put("current_title", driver.currentTitle)
         put("current_source", driver.currentSource?.let { JSONObject().put("label", it.label).put("quality", it.quality).put("format", it.format) })
         put("provider_scores", JSONObject(prefs.providerScores() as Map<*, *>))

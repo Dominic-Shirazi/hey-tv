@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- HeyTV: drives CinemaHQ (com.app.mlounge) through an AccessibilityService and exposes the
-     driver as MCP/HTTP tools on the LAN. M2 adds the always-listening VoiceService (wake word + VAD + STT). -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+     driver as MCP/HTTP tools on the LAN. M2 adds the always-listening VoiceService (wake word + VAD + STT).
+     M4: a device is a Player (drives CinemaHQ, announced on the network) or a Remote. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -12,6 +14,16 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- A sleeping device (Shield in standby) drops incoming connections unless exempt. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Only granted by hand (adb shell pm grant): switches Wireless debugging back on after a reboot. -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
+
+    <!-- Runs on phones and on Android TV boxes (Shield): no touchscreen or mic required. -->
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.software.leanback" android:required="false" />
 
     <queries>
         <package android:name="com.app.mlounge" />
@@ -31,6 +43,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
 

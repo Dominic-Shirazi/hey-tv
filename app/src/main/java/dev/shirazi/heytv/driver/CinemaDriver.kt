@@ -922,12 +922,18 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
     suspend fun playSource(row: SourceRow) {
         val page = row.key.substringBefore(':').toInt()
         val idx = row.key.substringAfter(':').toInt()
+        // Find the row by what it says, scrolling down from the top: how many rows fit on a "page"
+        // differs between screens (a 1080p TV vs a phone), so the remembered page:row can be off.
+        fun same(r: SourceRow) = r.label == row.label && r.tags == row.tags
         scrollSourcesToTop()
-        repeat(page) { scrollSources(true) }
-        val visible = visibleRows(page)
-        val target = visible.getOrNull(idx)?.takeIf { it.first.label == row.label }
-            ?: visible.firstOrNull { it.first.label == row.label && it.first.key !in triedKeys }
-            ?: throw DriverException("source ${row.label} no longer visible")
+        var target: Pair<SourceRow, AccessibilityNodeInfo>? = null
+        for (p in 0..8) {
+            val visible = visibleRows(p)
+            target = (if (p == page) visible.getOrNull(idx)?.takeIf { same(it.first) } else null)
+                ?: visible.firstOrNull { same(it.first) }
+            if (target != null || !scrollSources(true)) break
+        }
+        if (target == null) throw DriverException("source ${row.label} no longer visible")
         triedKeys += row.key
         currentSource = row
         prefs.lastSource = "${row.provider}|${row.label}"

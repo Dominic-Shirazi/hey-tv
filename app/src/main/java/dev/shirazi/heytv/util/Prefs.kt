@@ -9,6 +9,7 @@ import android.content.SharedPreferences
 import java.security.SecureRandom
 
 class Prefs(context: Context) {
+    private val app = context.applicationContext
     private val sp: SharedPreferences =
         context.applicationContext.getSharedPreferences("heytv", Context.MODE_PRIVATE)
 
@@ -82,10 +83,50 @@ class Prefs(context: Context) {
         get() = sp.getString("tts_base_url", "http://192.168.0.2:17493")!!
         set(v) = sp.edit().putString("tts_base_url", v.trim().trimEnd('/')).apply()
 
-    /** Voicebox profile: "Coach" (chatterbox_turbo). */
+    /**
+     * Voicebox profile: "Coach (original sample)" (chatterbox_turbo). The older "Coach" profile
+     * (b4305887…) has a sample take that Chatterbox sometimes replays instead of the line, so a
+     * stored copy of that id is swapped for the new one.
+     */
     var ttsProfileId: String
-        get() = sp.getString("tts_profile_id", "b4305887-e690-4a54-b047-ba1bd10f2c06")!!
+        get() = sp.getString("tts_profile_id", COACH_PROFILE)!!.let { if (it == OLD_COACH_PROFILE) COACH_PROFILE else it }
         set(v) = sp.edit().putString("tts_profile_id", v.trim()).apply()
+
+    // ---- role: a Player drives CinemaHQ on its own screen; a Remote listens and sends commands ----
+
+    /** "player", "remote", or "" before the first-run choice. */
+    var role: String
+        get() = sp.getString("role", "")!!
+        set(v) = sp.edit().putString("role", v).apply()
+
+    val isRemote get() = role == ROLE_REMOTE
+
+    /** Name players announce on the network ("Living room"). */
+    var deviceName: String
+        get() = sp.getString("device_name", "")!!
+        set(v) = sp.edit().putString("device_name", v.trim()).apply()
+
+    /** [deviceName], else the name set in the system's settings (Shields: "SCREEN"), else the model. */
+    val displayName: String
+        get() = deviceName.ifBlank {
+            runCatching { android.provider.Settings.Global.getString(app.contentResolver, "device_name") }.getOrNull()
+                ?.takeIf { it.isNotBlank() } ?: android.os.Build.MODEL
+        }
+
+    /** Start the wake-word listener whenever the accessibility service comes up (boot included). */
+    var voiceAutostart: Boolean
+        get() = sp.getBoolean("voice_autostart", false)
+        set(v) = sp.edit().putBoolean("voice_autostart", v).apply()
+
+    /** Remote: paired players as a JSON array of {name, host, port, token}. */
+    var targetsJson: String
+        get() = sp.getString("targets", "[]")!!
+        set(v) = sp.edit().putString("targets", v).apply()
+
+    /** Remote: "host:port" of the player commands go to. */
+    var selectedTarget: String
+        get() = sp.getString("selected_target", "")!!
+        set(v) = sp.edit().putString("selected_target", v).apply()
 
     var talkBack: Boolean
         get() = sp.getBoolean("talk_back", true)
@@ -115,4 +156,11 @@ class Prefs(context: Context) {
         sp.all.filterKeys { it.startsWith("prov_") }
             .mapNotNull { (k, v) -> (v as? Float)?.let { k.removePrefix("prov_") to it } }
             .toMap()
+
+    companion object {
+        const val ROLE_PLAYER = "player"
+        const val ROLE_REMOTE = "remote"
+        const val COACH_PROFILE = "be41faf4-44b3-4ead-9c7e-495c04239c64"
+        private const val OLD_COACH_PROFILE = "b4305887-e690-4a54-b047-ba1bd10f2c06"
+    }
 }

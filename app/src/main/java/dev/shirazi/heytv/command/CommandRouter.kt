@@ -28,7 +28,7 @@ data class CommandResult(
     val expectReply: Boolean = false,
 )
 
-class CommandRouter(val driver: CinemaDriver, private val prefs: Prefs) {
+class CommandRouter(val driver: CinemaDriver, private val prefs: Prefs) : CommandSink {
     private val llm = LlmParser(prefs)
     private val lock = Mutex()
 
@@ -37,10 +37,13 @@ class CommandRouter(val driver: CinemaDriver, private val prefs: Prefs) {
         return withContext(Dispatchers.IO) { llm.parse(text) } ?: TvIntent(Action.UNKNOWN, reason = text)
     }
 
+    /** Parse plus filling in the open/last show; what a Remote asks for before speaking its ack. */
+    suspend fun prepare(text: String): TvIntent = fillShow(parse(text))
+
     /** Free text ("play iron man", "it keeps buffering") end to end. [ack] hears the acknowledgement. */
-    suspend fun handleText(text: String, ack: ((String) -> Unit)? = null): CommandResult {
+    override suspend fun handleText(text: String, ack: ((String) -> Unit)?): CommandResult {
         HeyLog.i("command: \"$text\"")
-        val intent = fillShow(parse(text))
+        val intent = prepare(text)
         HeyLog.i("intent: ${intent.toJson()}")
         acknowledgement(intent)?.let { a -> ack?.invoke(a) }
         return execute(intent)
