@@ -51,9 +51,36 @@ class CommandRouter(
     }
 
     suspend fun parse(text: String): TvIntent {
-        RegexParser.parse(text)?.let { return it }
-        return withContext(Dispatchers.IO) { llm.parse(text) } ?: TvIntent(Action.UNKNOWN, reason = text)
+        val quick = RegexParser.parse(text)
+        // A play request still goes past Bonsai2 when it can help (~1 s): it fixes speech-to-text
+        // and accent errors ("grumpier old man"), resolves "Superman, the original" to Superman
+        // (1978), and says movie vs show, which saves searching both CinemaHQ tabs (~15 s).
+        if (quick != null && !(quick.action == Action.PLAY && quick.title != null && (quick.kind == null || quick.year == null))) return quick
+        val smart = if (prefs.llmApiKey.isNotBlank()) withContext(Dispatchers.IO) { llm.parse(text) } else null
+        if (quick != null) {
+            if (smart?.action == Action.PLAY && !smart.title.isNullOrBlank()) {
+                return trustYear(text, smart.copy(season = smart.season ?: quick.season, episode = smart.episode ?: quick.episode,
+                    kind = smart.kind ?: quick.kind, year = quick.year ?: smart.year))
+            }
+            return quick
+        }
+        if (smart != null && smart.action != Action.UNKNOWN) return if (smart.action == Action.PLAY) trustYear(text, smart) else smart
+        // Nothing understood it. A few words with no question in them is most likely a title said
+        // on its own ("Grumpy Old Men"): try to play it rather than give up.
+        val t = text.trim().trimEnd('.', '!', '?')
+        if (t.split(Regex("\\s+")).size in 1..6 && !t.contains(Regex("(?i)^(what|why|how|who|when|where|is|are|can|do|does)\\b")))
+            return TvIntent(Action.PLAY, title = t, source = "bare-title")
+        return smart ?: TvIntent(Action.UNKNOWN, reason = text)
     }
+
+    /**
+     * Bonsai2's year is a guess (it said 1994 for My Cousin Vinny, 1992). Keep it only when the
+     * person picked a version ("the original", "the new one", a year); otherwise CinemaHQ's best
+     * title match decides.
+     */
+    private fun trustYear(text: String, i: TvIntent): TvIntent =
+        if (i.year != null && !VERSION_WORDS.containsMatchIn(
+                i.title?.split(' ')?.fold(text.lowercase()) { acc, w -> acc.replace(w.lowercase(), " ") } ?: text)) i.copy(year = null) else i
 
     /** Parse plus filling in the open/last show; what a Remote asks for before speaking its ack. */
     suspend fun prepare(text: String): TvIntent = fillShow(parse(text))
@@ -223,6 +250,7 @@ class CommandRouter(
 
     companion object {
         /** Fixed phrases worth caching on the phone at startup. */
+        private val VERSION_WORDS = Regex("(?i)\\b(original|first|old|older|classic|new|newer|newest|latest|remake|reboot|(19|20)\\d\\d)\\b")
         private val OTHER_APPS = setOf(OtherApps.ALJAZEERA, OtherApps.SPORTZX, OtherApps.YOUTUBE_TV)
 
         val COMMON_PHRASES = listOf(

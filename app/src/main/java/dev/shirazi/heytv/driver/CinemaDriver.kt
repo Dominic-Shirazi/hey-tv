@@ -176,7 +176,13 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
         return all.any { it.desc in SIDEBAR_LABELS && it.rect.centerX() < right }
     }
 
+    /** When CinemaHQ was last (re)launched. A cold start shows a splash that matches no known screen. */
+    private var launchedAt = 0L
+    private var profileWait = 0L
+    private fun starting() = SystemClock.elapsedRealtime() - launchedAt < STARTUP_GRACE_MS
+
     private fun launchApp() {
+        launchedAt = SystemClock.elapsedRealtime()
         val i = Intent(Intent.ACTION_MAIN)
             .setComponent(ComponentName(CINEMA_PKG, CINEMA_ACTIVITY))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
@@ -196,9 +202,14 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
             val s = detectScreen()
             when (s) {
                 Screen.NOT_RUNNING -> {
-                    if (!launched) { launchApp(); launched = true }
+                    // Launch once; while it starts (or a launch from another step is still
+                    // starting) just wait. Relaunching here is what caused the restart loop.
+                    if (!launched && !starting()) launchApp()
+                    launched = true
                     delay(1200)
                 }
+                // The splash right after a launch matches no known screen: give it time.
+                Screen.PLAYER_OR_OTHER -> if (starting() && !isPlayer(nodes())) delay(800) else return s
                 Screen.PERMISSION -> {
                     val deny = activeRoot()?.flatten()?.firstOrNull {
                         it.viewIdResourceName?.endsWith("permission_deny_button") == true ||
@@ -208,9 +219,19 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
                     delay(800)
                 }
                 Screen.PROFILE -> {
+                    // The picker's title shows before its profile buttons load: wait for them.
                     val p = findText(prefs.profileName) ?: findText("Main Profile")
-                    if (p != null) click(p, "profile ${p.txt}") else throw DriverException("profile '${prefs.profileName}' not found")
-                    delay(1500)
+                    if (p != null) { click(p, "profile ${p.txt}"); profileWait = 0L; delay(1500) }
+                    else {
+                        if (profileWait == 0L) profileWait = SystemClock.elapsedRealtime()
+                        if (SystemClock.elapsedRealtime() - profileWait > 8000) {
+                            // Named profile never appeared: take the first one rather than fail.
+                            val first = appRoot()?.flatten()?.firstOrNull { it.isClickable && it.txt.isBlank() && it.labels().any { l -> l.isNotBlank() && l != "Who is watching?" } }
+                                ?: throw DriverException("profile '${prefs.profileName}' not found")
+                            click(first, "first profile"); profileWait = 0L
+                        }
+                        delay(700)
+                    }
                 }
                 Screen.UPDATE -> { findText("Later")?.let { click(it, "update: Later") } ?: back(); delay(900) }
                 Screen.EARN -> { findText("Okay")?.let { click(it, "EarnFM notice: Okay") }; delay(900) }
@@ -227,6 +248,8 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
         var s = ensureReady()
         var presses = 0
         while (s !in setOf(Screen.BROWSE, Screen.SEARCH) && presses < 5) {
+            // Never press Back while CinemaHQ is still starting: that closes it.
+            if (s == Screen.NOT_RUNNING || (starting() && s == Screen.PLAYER_OR_OTHER)) { delay(1000); s = ensureReady(); continue }
             back(); presses++
             delay(900)
             s = ensureReady()
@@ -252,7 +275,7 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
                 HeyLog.i("sidebar '$label' hidden -> D-pad ${if (up) "up" else "down"}")
                 svc.performGlobalAction(a)
                 delay(500)
-            } else if (attempt == 4) {
+            } else if (attempt == 4 && !starting()) {
                 HeyLog.i("sidebar '$label' hidden -> relaunching CinemaHQ")
                 relaunchApp()
                 ensureReady()
@@ -262,6 +285,7 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
     }
 
     private suspend fun relaunchApp() {
+        launchedAt = SystemClock.elapsedRealtime()
         val i = Intent(Intent.ACTION_MAIN)
             .setComponent(ComponentName(CINEMA_PKG, CINEMA_ACTIVITY))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -1040,6 +1064,7 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
         ?: Rect(0, 0, svc.resources.displayMetrics.widthPixels, svc.resources.displayMetrics.heightPixels)
 
     companion object {
+        private const val STARTUP_GRACE_MS = 12_000L
         val SIDEBAR_ORDER = listOf("Search", "Movies", "TV Shows", "Live TV", "Anime", "Music", "Games",
             "Favourites", "Downloads", "History", "Services", "Settings")
         val SIDEBAR_LABELS = SIDEBAR_ORDER.toSet()
