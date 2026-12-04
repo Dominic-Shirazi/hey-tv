@@ -427,6 +427,12 @@ class CinemaDriver(private val svc: AccessibilityService, private val prefs: Pre
                 searchField()?.let { f -> f.performAction(AccessibilityNodeInfo.ACTION_FOCUS); f.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
                 waitFor(1500, 150) { if (svc.inputMethod?.currentInputConnection != null) true else null }
             }
+            // Hey TV's own keyboard, when it's the selected one (phone players): the most reliable.
+            if (waitFor(1500, 150) { if (dev.shirazi.heytv.input.HeyTvIme.editing == CINEMA_PKG) true else null } != null &&
+                dev.shirazi.heytv.input.HeyTvIme.type(query)) {
+                delay(300)
+                if (fieldHas(query)) { HeyLog.i("typed '$query' (Hey TV keyboard)"); return }
+            }
             searchField()?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
             delay(300)
             if (fieldHas(query)) { HeyLog.i("typed '$query' (set_text)"); return }
